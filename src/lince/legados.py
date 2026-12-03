@@ -293,6 +293,22 @@ _CHART_BOF, _TEXT, _SERIESTEXT, _OBJECTLINK, _SERIES, _BEGIN, _END = (
 )
 _TIPOS_XLS = {0x1017: "barras", 0x1018: "linhas", 0x1019: "pizza", 0x101A: "área", 0x101B: "dispersão",
               0x103E: "radar", 0x103F: "superfície", 0x1040: "radar"}  # fmt: skip
+_BRAI = 0x1051
+_PTG_REF3D, _PTG_AREA3D = {0x3A, 0x5A, 0x7A}, {0x3B, 0x5B, 0x7B}
+
+
+def _referencia_3d(rgce):
+    """(índice 3D, primeira linha, última linha, primeira coluna, última coluna) da fórmula de um BRAI que é só uma
+    referência ou uma área de outra aba (ptgRef3d, ptgArea3d), ou None (fórmula, constante, nome definido)."""
+    if len(rgce) >= 7 and rgce[0] in _PTG_REF3D:
+        xti, linha, coluna = struct.unpack_from("<HHH", rgce, 1)
+        return xti, linha, linha, coluna & 0x3FFF, coluna & 0x3FFF
+    if len(rgce) >= 11 and rgce[0] in _PTG_AREA3D:
+        xti, l1, l2, c1, c2 = struct.unpack_from("<HHHHH", rgce, 1)
+        return xti, l1, l2, c1 & 0x3FFF, c2 & 0x3FFF
+    return None
+
+
 GRAFICOS_XLS_MAX = 256  # gráficos por arquivo; um painel real tem dezenas
 _SERIES_XLS_MAX = 64
 
@@ -326,7 +342,7 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
                 # a folha de gráfico é uma aba; o gráfico embutido é da aba em que está. Trecho que nenhuma aba aponta
                 # o Excel não mostra: conta como oculto
                 oculto = bool(estados[inicio]) if inicio in estados else (na_oculta if aberta else True)
-                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto}
+                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto, "dados": []}
                 profundidade, blocos, pendente = 0, [], None
             else:
                 aberta, na_oculta = True, bool(estados.get(inicio, 1)) if inicio else False  # o primeiro é o livro
@@ -352,9 +368,24 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
             pendente = None  # cada TEXT tem o seu texto
         elif tipo in _TIPOS_XLS and not atual["tipo"]:
             atual["tipo"] = _TIPOS_XLS[tipo]
+        elif tipo == _SERIES:
+            if len(atual["dados"]) < _SERIES_XLS_MAX:
+                atual["dados"].append({})  # as referências desta série vêm nos BRAI do bloco dela
+            else:  # os BRAI desta série não podem cair na última guardada
+                atual["series_alem"] = True
+        elif (
+            tipo == _BRAI
+            and blocos
+            and blocos[-1] == _SERIES
+            and atual["dados"]
+            and not atual.get("series_alem")
+            and len(d) >= 8
+        ):
+            if d[1] == 2 and (ref := _referencia_3d(d[8 : 8 + struct.unpack_from("<H", d, 6)[0]])) is not None:
+                atual["dados"][-1][d[0]] = ref  # 0 nome, 1 valores, 2 categorias
         elif tipo == _SERIESTEXT and len(d) >= 4:
             texto = _texto_xls(d, 2, None, 1)[0].strip()
-            if blocos and blocos[-1] == _SERIES and len(atual["series"]) < _SERIES_XLS_MAX:
+            if blocos and blocos[-1] == _SERIES and not atual.get("series_alem"):
                 atual["series"].append(texto)
             elif blocos and blocos[-1] == _TEXT:
                 pendente = texto
@@ -402,7 +433,7 @@ def _objetos_vivos(b, usuario, orcamento):
             i += 4 + 4 * quantos
         edicao = anterior
     validas = sorted({p for p in posicoes.values() if p + 8 <= len(b)})
-    return (validas, posicoes.get(documento)) if validas else None
+    return (validas, posicoes.get(documento), posicoes) if validas else None
 
 
 def _slides_ppt(b, doc, orcamento):
@@ -432,7 +463,7 @@ def ppt(o, teto) -> dict:
     b = ler_stream(o, "PowerPoint Document", teto)
     orcamento = Orcamento(len(b))
     cadeia = _objetos_vivos(b, ler_stream(o, "Current User", teto), orcamento) if o.exists("Current User") else None
-    vivos, doc = cadeia if cadeia else (None, None)
+    vivos, doc, _ = cadeia if cadeia else (None, None, None)
     if vivos is None:
         pilha = [(0, len(b), None)]
     else:  # cada objeto vivo é um registro: o tamanho dele delimita a varredura
@@ -460,6 +491,170 @@ def ppt(o, teto) -> dict:
 
 
 _GRUPO, _FORMA, _ANCORA_FILHA, _CAIXA_DE_TEXTO = 0xF003, 0xF004, 0xF00F, 0xF00D
+_SLIDE, _FSP, _FOPT, _ANCORA_CLIENTE, _REGRA_CONECTOR = 0x03EE, 0xF00A, 0xF00B, 0xF010, 0xF012
+_SETA_INICIO, _SETA_FIM = 0x01D0, 0x01D1  # lineStartArrowhead e lineEndArrowhead do OfficeArtFOPT
+_CONECTORES = set(range(32, 41))  # msosptStraightConnector1, Bent e Curved Connector 2 a 5 (o 41 já é balão)
+FLUXO_FORMAS_MAX = 500  # formas e conectores de um slide num diagrama, como no .pptx e no .odp
+FLUXO_PULADO = f"mais de {FLUXO_FORMAS_MAX} formas e ligações; ficaram só as caixas soltas"
+_ROTULO_DISTANCIA = 461  # 0,8 polegada em unidades mestras (576 por polegada), a mesma do .pptx
+
+
+def fluxos_ppt(o, teto, ilegiveis=None) -> dict:
+    """Diagrama de formas de cada slide do .ppt: {slide: [(origem, seta, destino, rótulo)]}, no formato do .pptx e do
+    .odp. As ligações vêm das regras de conector (FConnectorRule: forma do começo, forma do fim, conector); a direção,
+    das pontas de seta do conector; o rótulo, de uma forma curta, sem ligação, perto do conector (Sim/Não). Os slides
+    vêm, na ordem da apresentação, da lista de slides do documento pela cadeia de persistência; sem ela, os slides são
+    os do stream, na ordem em que estão. O slide com mais de FLUXO_FORMAS_MAX formas e ligações fica sem diagrama, em
+    `ilegiveis` (o rótulo procura o conector mais perto: o custo é rótulos × ligações)."""
+    b = ler_stream(o, "PowerPoint Document", teto)
+    orcamento = Orcamento(len(b))
+    cadeia = _objetos_vivos(b, ler_stream(o, "Current User", teto), orcamento) if o.exists("Current User") else None
+    inicios = _inicios_dos_slides(b, cadeia, orcamento)
+    saida = {}
+    for n, inicio in enumerate(inicios, 1):
+        if inicio + 8 > len(b) or struct.unpack_from("<H", b, inicio + 2)[0] != _SLIDE:
+            continue
+        fim = min(inicio + 8 + struct.unpack_from("<I", b, inicio + 4)[0], len(b))
+        formas, regras = _formas_do_slide(b, inicio + 8, fim, orcamento)
+        if not regras:
+            continue
+        if len(formas) + len(regras) > FLUXO_FORMAS_MAX:
+            if ilegiveis is not None:
+                ilegiveis.append(f"diagrama do slide {n}: {FLUXO_PULADO}")
+            continue
+        if arestas := _arestas(formas, regras):
+            saida[n] = arestas
+    return saida
+
+
+def _inicios_dos_slides(b, cadeia, orcamento):
+    """Posição no stream de cada SlideContainer da apresentação, na ordem dos slides."""
+    if cadeia:
+        _, doc, posicoes = cadeia
+        if doc is not None and doc + 8 <= len(b) and struct.unpack_from("<H", b, doc + 2)[0] == _DOCUMENTO:
+            i, fim = doc + 8, min(doc + 8 + struct.unpack_from("<I", b, doc + 4)[0], len(b))
+            while i + 8 <= fim:
+                orcamento.gastar(8)
+                ver, tipo, tam = struct.unpack_from("<HHI", b, i)
+                if tipo == _LISTA_SLIDES and ver >> 4 == 0:
+                    saida, j, fim_lista = [], i + 8, min(i + 8 + tam, fim)
+                    while j + 8 <= fim_lista:
+                        orcamento.gastar(8)
+                        _, t, tt = struct.unpack_from("<HHI", b, j)
+                        if t == _SLIDE_PERSIST and j + 12 <= len(b):
+                            if (pos := posicoes.get(struct.unpack_from("<I", b, j + 8)[0])) is not None:
+                                saida.append(pos)
+                        j += 8 + tt
+                    return saida
+                i += 8 + tam
+    saida, i = [], 0  # sem a cadeia de edições: os slides do stream
+    while i + 8 <= len(b):
+        orcamento.gastar(8)
+        ver, tipo, tam = struct.unpack_from("<HHI", b, i)
+        if tipo == _SLIDE:
+            saida.append(i)
+        i += 8 + tam if ver & 0xF != _CONTEINER or tipo == _SLIDE else 8
+    return saida
+
+
+def _formas_do_slide(b, i, fim, orcamento):
+    """({spid: (tipo, caixa, texto, seta_inicio, seta_fim)}, [(spid A, spid B, spid do conector)]) do desenho do
+    slide, sem recursão."""
+    formas, regras, pilha = {}, [], [(i, fim)]
+    while pilha:
+        i, fim = pilha.pop()
+        while i + 8 <= fim:
+            orcamento.gastar(8)
+            ver, tipo, tam = struct.unpack_from("<HHI", b, i)
+            corpo, prox = i + 8, min(i + 8 + tam, fim)
+            if tipo == _FORMA and ver & 0xF == _CONTEINER:
+                if (forma := _forma(b, corpo, prox, orcamento)) is not None:
+                    formas[forma[0]] = forma[1:]
+            elif tipo == _REGRA_CONECTOR and corpo + 16 <= prox:
+                _, a, c, conector = struct.unpack_from("<IIII", b, corpo)
+                regras.append((a, c, conector))
+            elif ver & 0xF == _CONTEINER:
+                pilha.append((corpo, prox))
+            i = corpo + tam
+    return formas, regras
+
+
+def _forma(b, i, fim, orcamento):
+    """(spid, tipo, caixa (esquerda, topo, direita, base), texto, seta no começo, seta no fim) de um SpContainer."""
+    spid = tipo = caixa = None
+    textos, setas, pilha = [], {_SETA_INICIO: 0, _SETA_FIM: 0}, [(i, fim)]
+    vista = memoryview(b)  # sem cópia: a fatia de cada contêiner aninhado copiaria o resto do stream a cada nível
+    while pilha:
+        j, fim_j = pilha.pop()
+        while j + 8 <= fim_j:
+            orcamento.gastar(8)
+            ver, t, n = struct.unpack_from("<HHI", b, j)
+            dados = vista[j + 8 : min(j + 8 + n, fim_j)]
+            if t == _FSP and len(dados) >= 4:
+                tipo, spid = ver >> 4, struct.unpack_from("<I", dados)[0]
+            elif t == _FOPT:
+                for k in range(min(ver >> 4, len(dados) // 6)):
+                    opid, valor = struct.unpack_from("<HI", dados, 6 * k)
+                    if opid & 0x3FFF in setas:
+                        setas[opid & 0x3FFF] = valor
+            elif t in (_ANCORA_CLIENTE, _ANCORA_FILHA) and len(dados) >= 8:
+                if len(dados) >= 16:
+                    a, c, d, e = struct.unpack_from("<iiii", dados)
+                else:
+                    a, c, d, e = struct.unpack_from("<hhhh", dados)
+                # ClientAnchor do PPT: topo, esquerda, direita, base; ChildAnchor: esquerda, topo, direita, base
+                esquerda, topo, direita, base = (c, a, d, e) if t == _ANCORA_CLIENTE else (a, c, d, e)
+                caixa = (min(esquerda, direita), min(topo, base), max(esquerda, direita), max(topo, base))
+            elif t in (_TEXTO_UTF16, _TEXTO_BYTES):
+                orcamento.gastar(len(dados))
+                textos.append(
+                    bytes(dados[: 2 * _CELULA_TEXTO_MAX]).decode(
+                        "utf-16-le" if t == _TEXTO_UTF16 else "cp1252", "replace"
+                    )
+                )
+            elif ver & 0xF == _CONTEINER and t == _CAIXA_DE_TEXTO:
+                pilha.append((j + 8, min(j + 8 + n, fim_j)))
+            j += 8 + n
+    if spid is None:
+        return None
+    texto = " ".join(" ".join(textos).replace("\r", " ").replace("\x0b", " ").split())[:_CELULA_TEXTO_MAX]
+    return spid, tipo, caixa, texto, setas[_SETA_INICIO], setas[_SETA_FIM]
+
+
+def _arestas(formas, regras):
+    """As ligações das regras de conector, com a direção pelas pontas de seta e o rótulo da caixa curta solta mais
+    perto do conector."""
+    ligados = {spid for regra in regras for spid in regra}
+    rotulos = [
+        (f[1], f[2])
+        for spid, f in formas.items()
+        if spid not in ligados and f[0] not in _CONECTORES and f[1] and 0 < len(f[2]) <= 15
+    ]
+    de_rotulo = {}
+    for (l, t, r, b_), texto in rotulos:
+        cx, cy = (l + r) / 2, (t + b_) / 2
+
+        def distancia(conector, cx=cx, cy=cy):
+            caixa = formas.get(conector, (None, None))[1]
+            if caixa is None:
+                return float("inf")
+            return max(caixa[0] - cx, 0, cx - caixa[2]) + max(caixa[1] - cy, 0, cy - caixa[3])
+
+        if regras:
+            perto = min((regra[2] for regra in regras), key=distancia)
+            if distancia(perto) < _ROTULO_DISTANCIA:
+                de_rotulo.setdefault(perto, texto)
+    arestas = []
+    for a, c, conector in regras:
+        _, _, _, inicio, fim = formas.get(conector, (None, None, "", 0, 0))
+        if inicio and not fim:
+            a, c = c, a
+        seta = "↔" if inicio and fim else "→" if inicio or fim else "—"
+        nome = lambda spid: formas[spid][2] if spid in formas and formas[spid][2] else f"forma {spid}"  # noqa: E731
+        arestas.append((nome(a), seta, nome(c), de_rotulo.get(conector)))
+    return arestas
+
+
 _TEXTO_UTF16, _TEXTO_BYTES = 0x0FA0, 0x0FA8
 _CELULAS_MAX = 4096  # células de todas as tabelas de uma apresentação
 _CELULA_TEXTO_MAX = 2048  # caracteres por célula
@@ -499,6 +694,7 @@ def tabelas_ppt(o, teto) -> tuple[list[list[list[str]]], bool]:
 
 def _formas_do_grupo(b, i, fim, formas, orcamento):
     """(esquerda, topo, direita, base, texto) de cada forma filha direta do grupo."""
+    vista = memoryview(b)  # sem cópia por registro, como em `_forma`
     while i + 8 <= fim:
         orcamento.gastar(8)
         ver, tipo, tam = struct.unpack_from("<HHI", b, i)
@@ -511,12 +707,12 @@ def _formas_do_grupo(b, i, fim, formas, orcamento):
                 while j + 8 <= fim_j:
                     orcamento.gastar(8)
                     v, t, n = struct.unpack_from("<HHI", b, j)
-                    dados = b[j + 8 : min(j + 8 + n, fim_j)]
+                    dados = vista[j + 8 : min(j + 8 + n, fim_j)]
                     if t == _ANCORA_FILHA and len(dados) >= 16:
                         ancora = struct.unpack_from("<iiii", dados)
                     elif t in (_TEXTO_UTF16, _TEXTO_BYTES):
                         orcamento.gastar(len(dados))
-                        bruto = dados[: 2 * _CELULA_TEXTO_MAX]
+                        bruto = bytes(dados[: 2 * _CELULA_TEXTO_MAX])
                         textos.append(bruto.decode("utf-16-le" if t == _TEXTO_UTF16 else "cp1252", "replace"))
                     elif v & 0xF == _CONTEINER and t == _CAIXA_DE_TEXTO:
                         pilha.append((j + 8, min(j + 8 + n, fim_j)))

@@ -1,12 +1,13 @@
 """HTML salvo (página, relatório exportado, e-mail em HTML): Markdown pelo html-to-markdown. Texto escondido sem
-ambiguidade (atributo hidden; display:none, opacity:0, visibility:hidden e fonte zero no estilo da própria tag ou nos
-atributos de apresentação do SVG) sai do corpo e vira alerta, assim como o conteúdo que o navegador não desenha
-(<datalist>, <noembed>, <noframes>, <dialog> fechado), a não ser que o display do autor o mostre. O style é lido pelo
-tinycss2, com a cascata do CSS (última declaração válida, !important vence, valor inválido descartado) e herança de
-visibility e font-size.
+ambiguidade (atributo hidden; display:none, opacity:0, visibility:hidden e fonte zero no estilo da própria tag, nas
+regras da folha <style> que a selecionam ou nos atributos de apresentação do SVG) sai do corpo e vira alerta, assim
+como o conteúdo que o navegador não desenha (<datalist>, <noembed>, <noframes>, <dialog> fechado), a não ser que o
+display do autor o mostre. O CSS é lido pelo tinycss2 e os seletores pelo cssselect, com a cascata (especificidade,
+ordem, !important acima do normal, style da tag acima da folha, valor inválido descartado) e herança de visibility e
+font-size.
 
 Limites (a página não é renderizada): cor do texto contra o fundo (branco sobre azul é visível, e a cor transparente
-também fica de fora), estilo de classe numa folha <style>, valor com função (calc, var, min, max, clamp), opacidade
+também fica de fora), folha externa (<link>, @import), valor com função (calc, var, min, max, clamp), opacidade
 quase zero, layout (fora da tela, text-indent negativo, tamanho zero com overflow, clip, zoom), font-size sem unidade
 do modo quirks, popover fechado e rp/title no corpo (ficam no corpo), hidden="until-found" e dialog fechado (vão para
 o alerta, embora a pessoa possa abri-los), altura de linha em unidade de tela e oblique com ângulo no atalho font
@@ -22,6 +23,7 @@ import binascii
 import io
 import re
 import secrets
+from collections import defaultdict
 
 import html_to_markdown
 import tinycss2
@@ -202,7 +204,7 @@ def planejar_html(path, pasta) -> dict:
         plano["ilegiveis"].append(f"html: aninhado além de {PROFUNDIDADE_MAX} níveis; o resto ficou de fora")
     plano["propriedades"] = _propriedades(raiz)
     herdado = {}
-    ocultos = _tirar_oculto(raiz, herdado)
+    ocultos = _tirar_oculto(raiz, herdado, _folha(raiz, plano["ilegiveis"]), plano["ilegiveis"])
     prefixo = _prefixo_livre(texto)
     ancoras = _ancoras_do_documento(raiz, prefixo)
     # o desenho sai da árvore já limpa: só mostra texto que ficou no corpo; SVG que herda o invisível não é desenhado
@@ -370,16 +372,19 @@ def _px_do_atalho(tokens, pai_px, raiz_px):
     return tamanho
 
 
-def _efetivas(el, em_svg, pai_px, raiz_px) -> dict:
-    """Valor que vale para cada propriedade no próprio elemento, pela cascata do CSS."""
-    normais, importantes = {}, {}
-    for d in tinycss2.parse_blocks_contents(el.get("style") or "", skip_comments=True, skip_whitespace=True):
-        if d.type != "declaration" or d.lower_name not in _PROPRIEDADES or not (tokens := _tokens(d.value)):
-            continue
-        nome = "font-size" if d.lower_name == "font" else d.lower_name
-        if (valor := _classificar(d.lower_name, tokens, pai_px, raiz_px)) is not None:
-            (importantes if d.important else normais)[nome] = valor
-    efetivas = {**normais, **importantes}
+def _efetivas(el, em_svg, pai_px, raiz_px, da_folha=()) -> dict:
+    """Valor que vale para cada propriedade no próprio elemento, pela cascata do CSS: as regras da folha <style> que
+    o selecionam (`da_folha`: (importante, especificidade, ordem, nome, tokens)) e, acima delas, o style da tag; o
+    !important de cada camada vence o normal das duas."""
+    camadas = [(2 if imp else 0, espec, ordem, nome, tokens) for imp, espec, ordem, nome, tokens in da_folha]
+    declaracoes = tinycss2.parse_blocks_contents(el.get("style") or "", skip_comments=True, skip_whitespace=True)
+    for ordem, d in enumerate(declaracoes):
+        if d.type == "declaration" and d.lower_name in _PROPRIEDADES and (tokens := _tokens(d.value)):
+            camadas.append((3 if d.important else 1, (0, 0, 0), ordem, d.lower_name, tokens))
+    efetivas = {}
+    for _, _, _, nome_css, tokens in sorted(camadas, key=lambda c: c[:3]):  # o que vem depois vence
+        if (valor := _classificar(nome_css, tokens, pai_px, raiz_px)) is not None:
+            efetivas["font-size" if nome_css == "font" else nome_css] = valor
     if em_svg:  # atributo de apresentação: abaixo de qualquer declaração do style
         for nome in ("display", "opacity", "visibility", "font-size"):
             if nome not in efetivas and (atributo := el.get(nome)) is not None:
@@ -389,7 +394,321 @@ def _efetivas(el, em_svg, pai_px, raiz_px) -> dict:
     return efetivas
 
 
-def _tirar_oculto(raiz, svgs=None) -> list:
+FOLHA_REGRAS_MAX = 5000  # regras da folha <style> com propriedade que esconde, avaliadas por documento
+FOLHA_ELEMENTOS_MAX = 200_000  # elementos selecionados por essas regras, somados: acima disso a folha não é conferida
+# Trabalho do casamento dos seletores, em elementos visitados: cada parte de um seletor confere os candidatos (pelo id,
+# classe ou tag dela; mais os irmãos de cada um no :nth-child), e cada combinador sobe pelos pais ou irmãos. Uma página
+# grande da Wikipédia com o Bootstrap 3 e o 5 inteiros embutidos gasta menos de 1 milhão; a hostil (milhares de níveis
+# aninhados e regras "x div div div") passaria de bilhões e prenderia o worker. Passou dele, a folha inteira fica
+# registrada como não conferida.
+FOLHA_TRABALHO_MAX = 3_000_000
+_DINAMICAS = re.compile(  # estado que a página aberta não tem
+    r":(hover|focus|focus-within|focus-visible|active|visited|target|checked|invalid)\b", re.I
+)
+# A página é lida como aberta numa tela de computador: a @media vale ou não para ela. A condição que não dá para
+# avaliar (outra propriedade, "or", "not" dentro da condição) fica registrada, e as regras dela não entram.
+_TELA_NOMINAL = {"width": 1280, "height": 800, "device-width": 1280, "device-height": 800}
+_TELA_ESTADO = {"orientation": "landscape", "prefers-color-scheme": "light", "hover": "hover", "any-hover": "hover",
+                "pointer": "fine", "any-pointer": "fine", "prefers-reduced-motion": "no-preference"}  # fmt: skip
+_TIPOS_DE_MIDIA = {"all", "screen", "print", "speech", "tv", "handheld", "projection", "tty", "braille", "embossed",
+                   "aural"}  # fmt: skip
+_SEM_REGRAS_DE_ELEMENTO = {"font-face", "page", "counter-style", "property", "font-feature-values",
+                           "font-palette-values", "starting-style", "view-transition", "position-try", "viewport",
+                           "-ms-viewport"}  # fmt: skip
+_COMPARA = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b,
+            "=": lambda a, b: a == b}  # fmt: skip
+
+
+# o número de uma consulta de mídia, sem dois jeitos de casar os mesmos algarismos (o "\d*\.?\d+" volta atrás de
+# forma quadrática num número longo que não fecha), e o tamanho do valor: "1280px" tem 6 caracteres
+_NUMERO_CSS = r"(-?(?:\d+(?:\.\d+)?|\.\d+))"
+VALOR_MIDIA_MAX = 32
+
+
+def _comprimento(valor):
+    """Valor em px de um comprimento da consulta de mídia (px, em, rem; em e rem com a fonte padrão), ou None."""
+    if valor in _TELA_NOMINAL:
+        return _TELA_NOMINAL[valor]
+    m = re.fullmatch(_NUMERO_CSS + r"(px|em|rem)?", valor) if len(valor) <= VALOR_MIDIA_MAX else None
+    if not m or (m[2] is None and float(m[1])):
+        return None
+    return float(m[1]) * (16 if m[2] in ("em", "rem") else 1)
+
+
+def _densidade(valor, sem_unidade):
+    """Pixels por px de uma resolução (dppx, x, dpi, dpcm; número sem unidade na razão de pixels), ou None."""
+    m = re.fullmatch(_NUMERO_CSS + r"(dppx|x|dpi|dpcm)?", valor) if len(valor) <= VALOR_MIDIA_MAX else None
+    if not m or (m[2] is None and not sem_unidade):
+        return None
+    return float(m[1]) / {"dpi": 96, "dpcm": 96 / 2.54}.get(m[2], 1)
+
+
+def _condicao_de_midia(c):
+    """A condição entre parênteses de uma consulta de mídia vale na tela nominal? None quando não dá para dizer."""
+    if m := re.fullmatch(r"(?:-webkit-)?(min-|max-)?([a-z-]+)\s*:\s*(.+)", c):
+        prefixo, nome, valor = m[1], m[2], m[3].strip()
+        if nome in ("resolution", "device-pixel-ratio"):  # tela comum, 1 pixel por px
+            if (dppx := _densidade(valor, nome == "device-pixel-ratio")) is None:
+                return None
+            return _COMPARA[{"min-": ">=", "max-": "<="}.get(prefixo, "=")](1, dppx)
+        if nome in _TELA_NOMINAL:
+            if (px := _comprimento(valor)) is None:
+                return None
+            return _COMPARA[{"min-": ">=", "max-": "<="}.get(prefixo, "=")](_TELA_NOMINAL[nome], px)
+        return valor == _TELA_ESTADO[nome] if prefixo is None and nome in _TELA_ESTADO else None
+    if c in _TELA_NOMINAL or c in _TELA_ESTADO or c == "color":
+        return True  # "(hover)", "(color)": a tela tem
+    partes = re.split(r"\s*(<=|>=|<|>|=)\s*", c)  # (width >= 600px), (400px < width <= 900px)
+    if len(partes) not in (3, 5) or not any(p in _TELA_NOMINAL for p in partes[::2]):
+        return None
+    valores = [_comprimento(p) for p in partes[::2]]
+    if None in valores:
+        return None
+    return all(_COMPARA[op](valores[k], valores[k + 1]) for k, op in enumerate(partes[1::2]))
+
+
+def _midia_vale(texto):
+    """A lista de consultas de mídia ("screen and (max-width: 600px), print") vale na tela nominal? None quando alguma
+    consulta não dá para avaliar."""
+    texto = " ".join(texto.lower().split())
+    if not texto:
+        return True
+    vale = False
+    for consulta in texto.split(","):
+        partes, negar, resultado = re.split(r"\s+and\s+", consulta.strip()), False, True
+        if not partes[0].startswith("("):
+            m = re.fullmatch(r"(?:(not|only)\s+)?([a-z-]+)", partes[0])
+            if not m or m[2] not in _TIPOS_DE_MIDIA:
+                return None
+            negar, resultado, partes = m[1] == "not", m[2] in ("all", "screen"), partes[1:]
+        for p in partes:
+            if not (p.startswith("(") and p.endswith(")")) or re.search(r"[()]| or |^not ", p[1:-1]):
+                return None
+            if (cond := _condicao_de_midia(p[1:-1].strip())) is None:
+                return None
+            resultado = resultado and cond
+        vale = vale or (resultado != negar)
+    return vale
+
+
+class _FolhaCara(Exception):
+    """O casamento dos seletores passou de FOLHA_TRABALHO_MAX."""
+
+
+def _folha(raiz, ilegiveis) -> dict:
+    """As declarações da folha <style> (fora do SVG e das mídias que não valem na tela) que podem esconder texto, por
+    elemento selecionado: id(elemento) -> (elemento, [(importante, especificidade, ordem, nome, tokens)]). Cada parte
+    do seletor (o composto entre combinadores) vira XPath pelo cssselect, conferido nos candidatos pelo id, classe ou
+    tag; os combinadores são conferidos da direita para a esquerda, subindo pelos pais e irmãos, com o trabalho
+    contado. O estado dinâmico (:hover, :focus...) e o pseudo-elemento não valem para o texto da página como aberta;
+    o seletor que o cssselect não traduz, e a regra dentro de condição que não dá para avaliar, ficam registrados.
+    Acima dos tetos, a folha inteira fica registrada como não conferida, em vez de pela metade."""
+    import cssselect
+    from cssselect.parser import Class, CombinedSelector, Element, Hash, Selector
+
+    regras, ordem, avisos = [], 0, []
+
+    def avisar(texto):
+        if texto not in avisos:
+            avisos.append(texto)
+
+    def percorrer(conteudo):
+        nonlocal ordem
+        for r in conteudo:
+            if r.type == "at-rule" and r.content is not None:
+                nome, condicao = r.lower_at_keyword, tinycss2.serialize(r.prelude).strip()
+                if nome == "media":
+                    vale = _midia_vale(condicao)
+                elif nome == "layer":
+                    vale = True
+                elif nome == "supports":  # o recurso perguntado existe; a negação, não dá para dizer
+                    vale = None if re.search(r"\bnot\b", condicao, re.I) else True
+                else:
+                    vale = False if nome in _SEM_REGRAS_DE_ELEMENTO or nome.endswith("keyframes") else None
+                if vale:
+                    percorrer(tinycss2.parse_rule_list(r.content, skip_comments=True, skip_whitespace=True))
+                elif vale is None:
+                    avisar(f"html: regras de estilo em @{nome} {condicao[:60]} não avaliadas")
+                continue
+            if r.type != "qualified-rule":
+                continue
+            corpo = tinycss2.parse_blocks_contents(r.content, skip_comments=True, skip_whitespace=True)
+            decl = [
+                (d.important, d.lower_name, tokens)
+                for d in corpo
+                if d.type == "declaration" and d.lower_name in _PROPRIEDADES and (tokens := _tokens(d.value))
+            ]
+            if decl:
+                regras.append((tinycss2.serialize(r.prelude).strip(), decl, ordem))
+            ordem += 1
+
+    for estilo in raiz.iter("style"):
+        if next(estilo.iterancestors("svg", "noscript", "template"), None) is not None:
+            continue  # o CSS do SVG é do desenho; o do <noscript> e do <template> a página aberta não aplica
+        if not (vale := _midia_vale(estilo.get("media") or "")):
+            if vale is None:
+                avisar(f'html: <style media="{(estilo.get("media") or "")[:60]}"> não avaliado')
+            continue
+        antes = len(regras)
+        try:
+            percorrer(tinycss2.parse_stylesheet(estilo.text or "", skip_comments=True, skip_whitespace=True))
+        except ValueError:  # número com mais algarismos do que o Python converte: a folha fica de fora, inteira
+            del regras[antes:]
+            avisar("html: folha <style> com número que o leitor de CSS recusa: não conferida")
+    ilegiveis.extend(avisos)
+    if len(regras) > FOLHA_REGRAS_MAX:
+        ilegiveis.append(f"html: folha de estilo com mais de {FOLHA_REGRAS_MAX} regras que escondem: não conferida")
+        return {}
+    if not regras:
+        return {}
+    # cada parte do seletor confere só os candidatos pelo id, pela classe ou pela tag que ela exige: o XPath dela na
+    # página inteira, regra por regra, levaria segundos numa página grande com um framework de CSS inteiro
+    todos, por_id, por_classe, por_tag = [], defaultdict(list), defaultdict(list), defaultdict(list)
+    for el in raiz.iter():
+        if isinstance(el.tag, str):
+            todos.append(el)
+            por_tag[el.tag.lower()].append(el)
+            if (ident := el.get("id")) is not None:
+                por_id[ident].append(el)
+            for c in set((el.get("class") or "").split()):
+                por_classe[c].append(el)
+    tradutor, saida, selecionados, gasto, casados = cssselect.HTMLTranslator(), {}, 0, len(todos), {}
+
+    def gastar(n):
+        nonlocal gasto
+        gasto += n
+        if gasto > FOLHA_TRABALHO_MAX:
+            raise _FolhaCara
+
+    def casam(composto):
+        """Os elementos que o composto seleciona sozinho, ou None se o XPath dele percorre subárvores (:has com
+        descendente), de custo sem teto conhecido."""
+        xpath = tradutor.selector_to_xpath(Selector(composto), prefix="self::")
+        if xpath not in casados:
+            if re.search(r"descendant|ancestor", xpath):
+                casados[xpath] = None
+            else:
+                listas, no = [], composto
+                while no is not None and not isinstance(no, Element):
+                    if isinstance(no, Hash):
+                        listas.append(por_id.get(no.id, []))
+                    elif isinstance(no, Class):
+                        listas.append(por_classe.get(no.class_name, []))
+                    no = getattr(no, "selector", None)
+                if isinstance(no, Element) and no.element:
+                    listas.append(por_tag.get(no.element.lower(), []))
+                candidatos = min(listas, key=len) if listas else todos
+                conferir, irmaos = etree.XPath(xpath), "sibling" in xpath
+                casados[xpath] = set()
+                for el in candidatos:
+                    gastar(1 + (len(el.getparent()) if irmaos and el.getparent() is not None else 0) + len(el))
+                    if conferir(el):
+                        casados[xpath].add(el)
+        return casados[xpath]
+
+    def selecionados_por(seletor):
+        partes, arvore = [], seletor.parsed_tree
+        while isinstance(arvore, CombinedSelector):
+            partes.append((arvore.combinator, arvore.subselector))
+            arvore = arvore.selector
+        partes.append((None, arvore))
+        partes.reverse()
+        conjuntos = [casam(composto) for _, composto in partes]
+        if None in conjuntos:
+            return None
+        memo = {}
+
+        def vale(el, k):  # el casa as partes 0..k do seletor
+            if (el, k) in memo:
+                return memo[el, k]
+            gastar(1)
+            resultado = el in conjuntos[k]
+            if resultado and k:
+                combinador = partes[k][0]
+                if combinador == ">":
+                    candidatos = [el.getparent()] if el.getparent() is not None else []
+                elif combinador in ("+", "~"):
+                    candidatos = (s for s in el.itersiblings(preceding=True) if isinstance(s.tag, str))
+                    if combinador == "+":
+                        candidatos = [s for s in (next(candidatos, None),) if s is not None]
+                else:
+                    candidatos = el.iterancestors()
+                resultado = False
+                for c in candidatos:
+                    gastar(1)
+                    if vale(c, k - 1):
+                        resultado = True
+                        break
+            memo[el, k] = resultado
+            return resultado
+
+        return [el for el in conjuntos[-1] if vale(el, len(partes) - 1)]
+
+    try:
+        for texto, decl, ordem in regras:
+            try:
+                seletores = cssselect.parse(texto)
+            except cssselect.SelectorError:
+                ilegiveis.append(f"html: seletor de estilo não avaliado: {texto[:80]}")
+                continue
+            for seletor in seletores:
+                if _DINAMICAS.search(seletor.canonical()) or seletor.pseudo_element:
+                    continue
+                try:
+                    alvos = selecionados_por(seletor)
+                except (cssselect.SelectorError, etree.XPathError):
+                    alvos = None
+                if alvos is None:
+                    ilegiveis.append(f"html: seletor de estilo não avaliado: {seletor.canonical()[:80]}")
+                    continue
+                selecionados += len(alvos)
+                if selecionados > FOLHA_ELEMENTOS_MAX:
+                    ilegiveis.append("html: folha de estilo selecionando elementos demais: não conferida")
+                    return {}
+                espec = seletor.specificity()
+                for (
+                    el
+                ) in alvos:  # o elemento fica junto: o lxml recria o objeto Python, e o id dele sozinho seria reusado
+                    saida.setdefault(id(el), (el, []))[1].extend(
+                        (imp, espec, ordem, nome, tokens) for imp, nome, tokens in decl
+                    )
+    except _FolhaCara:
+        ilegiveis.append("html: folha de estilo com seletores caros demais para esta página: não conferida")
+        return {}
+    # a aba inativa e a sanfona fechada que a folha esconde e um controle da página abre (o link "#id", o alvo do
+    # botão): a pessoa chega a ver, como o <details> fechado, então o display e a visibility da folha não as tiram
+    # Mas um controle pode ser um link vazio que ninguém vê: o texto fica no corpo e também em texto_oculto, com a
+    # técnica dizendo que ele ficou, para não passar em silêncio (veja `_tirar_oculto`)
+    alcancaveis, abertos = _abertos_por_controle(raiz), {}
+    for chave, (el, declaracoes) in list(saida.items()):
+        if el.get("id") in alcancaveis:
+            saida[chave] = (el, [d for d in declaracoes if d[3] not in ("display", "visibility")])
+            abertos[chave] = (el, declaracoes)
+    if abertos:
+        saida[_ABERTOS] = abertos
+    return saida
+
+
+_ABERTOS = "abertos"  # na folha: {id: (elemento, declarações da folha)} do que um controle abre
+_ABERTO_POR_CONTROLE = "escondido pela folha e aberto por controle da página (mantido no texto)"
+TEXTO_ABERTO_PALAVRAS = 200  # do texto aberto por controle, só o começo vai ao registro: o plano guarda 500 caracteres
+
+
+def _abertos_por_controle(raiz) -> set:
+    """Os ids que um controle da página mostra: o destino de um link "#id", o aria-controls e o alvo "#id" do botão
+    de aba ou sanfona (data-bs-target, data-target)."""
+    ids = set()
+    for el in raiz.iter():
+        if not isinstance(el.tag, str):
+            continue
+        for atributo in ("href", "data-bs-target", "data-target"):
+            if (valor := (el.get(atributo) or "").strip()).startswith("#") and len(valor) > 1:
+                ids.add(valor[1:])
+        ids.update((el.get("aria-controls") or "").split())
+    return ids
+
+
+def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
     """Tira o que não aparece (scripts, estilos, <noscript>, partes do SVG que não são desenhadas) e o texto
     escondido, antes de olhar as imagens: imagem dentro de bloco oculto não é paga nem lida. Percurso com pilha, sem
     recursão, levando o estado herdado (tamanho da fonte em px, invisível): o texto de um nó escondido sai mesmo que
@@ -398,9 +717,11 @@ def _tirar_oculto(raiz, svgs=None) -> list:
     árvore, o SVG só mostra texto que ficou no corpo. Em `svgs` (opcional) fica, para cada <svg> mais externo, se ele
     herda o invisível do HTML."""
     ocultos, raiz_px = [], 16.0
-    pilha = [(raiz, 16.0, False, None)]  # (elemento, fonte herdada em px, invisível, <svg> mais externo ou None)
+    # (elemento, fonte herdada em px, invisível, <svg> mais externo ou None, dentro de um aberto por controle já
+    # registrado: o texto dele já está no registro do ancestral)
+    pilha = [(raiz, 16.0, False, None, False)]
     while pilha:
-        el, px, invisivel, dono = pilha.pop()
+        el, px, invisivel, dono, registrado = pilha.pop()
         if not isinstance(el.tag, str):
             continue
         dono = dono if dono is not None or el.tag != "svg" else el
@@ -414,8 +735,23 @@ def _tirar_oculto(raiz, svgs=None) -> list:
             else:
                 _esvaziar(el)
             continue
-        efetivas = _efetivas(el, em_svg, px, raiz_px)
+        alvo, da_folha = (folha or {}).get(id(el), (None, ()))
+        try:
+            efetivas = _efetivas(el, em_svg, px, raiz_px, da_folha if alvo is el else ())
+        except ValueError:  # número com mais algarismos do que o Python converte: o style da tag não é conferido
+            efetivas, aviso = {}, "html: style com número que o leitor de CSS recusa: não conferido"
+            if ilegiveis is not None and aviso not in ilegiveis:
+                ilegiveis.append(aviso)
         tecnica = None
+        if not registrado and (aberto := (folha or {}).get(_ABERTOS, {}).get(id(el))) and aberto[0] is el:
+            try:
+                fechado = _efetivas(el, em_svg, px, raiz_px, aberto[1])
+            except ValueError:
+                fechado = {}
+            if fechado.get("display") == "none" or fechado.get("visibility") == "esconde":
+                registrado = True  # só o mais externo: o texto dos de dentro já vai com o dele
+                if conteudo := " ".join(el.text_content().split()[:TEXTO_ABERTO_PALAVRAS]):
+                    ocultos.append((_ABERTO_POR_CONTROLE, conteudo))
         if el.get("hidden") is not None and not em_svg and efetivas.get("display") != "outro":
             tecnica = "atributo hidden"  # display do autor vence o hidden; revert volta a ele; no SVG não vale
         elif (
@@ -484,7 +820,7 @@ def _tirar_oculto(raiz, svgs=None) -> list:
                 if (t := getattr(dono_texto, campo)) and t.strip():
                     ocultos.append((tecnica, " ".join(t.split())))
                     setattr(dono_texto, campo, None)
-        pilha.extend((f, px, invisivel, dono) for f in reversed(list(el)))
+        pilha.extend((f, px, invisivel, dono, registrado) for f in reversed(list(el)))
     return ocultos
 
 
@@ -644,7 +980,7 @@ def planejar_svg(path, pasta) -> dict:
         _esvaziar(f)
     plano["propriedades"] = props
     herdado = {}
-    ocultos = _tirar_oculto(raiz, herdado)
+    ocultos = _tirar_oculto(raiz, herdado, ilegiveis=plano["ilegiveis"])
     # desenhado da árvore já limpa: só mostra texto que ficou no corpo
     desenho = (
         desenhar_lote([(de_html(copia), f"{pasta}/ia/svg01.png")])[0] if herdado.get(copia) is False else "escondido"

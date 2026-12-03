@@ -211,6 +211,24 @@ def _texto_do_bloco(bloco):
     return " ".join(bloco.split())
 
 
+def _titulo_igual(bloco, titulo):
+    """O bloco é o título (com ou sem # e **), não um texto que só contém as mesmas letras ("Desocupação" não é a
+    seção "Ocupação")."""
+    return re.sub(r"\*\*", "", _texto_do_bloco(bloco)).strip() == " ".join(titulo.split())
+
+
+def _ultimo_da_secao(blocos, achados, secao, alvo):
+    """Dos blocos `achados` (índices), o último da seção que começa no bloco `secao` e vai até o título seguinte; sem
+    nenhum nela, o primeiro depois dela; sem nenhum depois, `alvo`. Título é o bloco com # ou todo em negrito, o mesmo
+    que `_titulo_igual` aceita como o da seção."""
+    seguinte = next(
+        (k for k in range(secao + 1, len(blocos)) if re.match(r"#{1,6} |\*\*[^*\n]+\*\*$", blocos[k].strip())),
+        len(blocos),
+    )
+    dela = [k for k in achados if secao <= k < seguinte]
+    return dela[-1] if dela else next((k for k in achados if k >= secao), alvo)
+
+
 def _cobre_tabela(nativo, visual):
     """Confere as linhas por célula e as notas por parágrafo antes de trocar a âncora nativa."""
     if max(len(nativo), len(visual)) > 128_000:
@@ -375,7 +393,10 @@ def montar(pasta, respostas, pendentes=None):
         cab = f"<!-- página {p['i'] + 1} · {p['rota']} -->"
         if tid := p.get("ocr_da_imagem"):
             visual = lido(tid)
-            partes_ocr = [cab, bloco_ia(tid, "figura")]
+            # os recortes ampliados das figuras do scan vêm depois da página inteira; o que não foi lido fica só nas
+            # pendências: a figura já está na leitura da página
+            detalhes = [bloco_ia(d, "figura") for d in p.get("detalhes", []) if lido(d)]
+            partes_ocr = [cab, bloco_ia(tid, "figura"), *detalhes]
             if not visual or not _cobre_ocr(p["md"], visual):
                 partes_ocr.append(p["md"])
                 if visual and pendentes is not None:
@@ -460,6 +481,12 @@ def montar(pasta, respostas, pendentes=None):
             for trecho in dict.fromkeys((duas, r["depois_de"], r["depois_de"][:25])):
                 if achados := [k for k, b in enumerate(limpos) if trecho and trecho in b]:
                     alvo = achados[-1]
+                    # parágrafos que terminam igual: o último da seção da figura (do título dela ao título seguinte)
+                    secao = next(
+                        (k for k, b in enumerate(limpos) if r.get("secao") and _titulo_igual(b, r["secao"])), None
+                    )
+                    if len(achados) > 1 and secao is not None:
+                        alvo = _ultimo_da_secao(limpos, achados, secao, alvo)
                     break
             inserir.setdefault(alvo, []).append(bloco_ia(r["tarefa"], "figura"))
         paginas.append((cab, limpos, inserir))

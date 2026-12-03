@@ -274,9 +274,13 @@ def test_slide_do_odp_com_formas_demais_fica_sem_diagrama(tmp_path):
     _odp(p, ["fim"] * 300, [(f"r{k}", 30, k) for k in range(300)])
     inicio = time.perf_counter()
 
-    md = lince.ler(p).markdown
+    r = lince.ler(p)
 
-    assert time.perf_counter() - inicio < 5 and "Diagrama do slide" not in md
+    assert time.perf_counter() - inicio < 5 and "Diagrama do slide" not in r.markdown
+    assert (
+        "diagrama do slide 1: mais de 500 formas e ligações; ficaram só as caixas soltas"
+        in (r.metadados["partes_ilegiveis"])
+    )
 
 
 def _ods_cru(p, conteudo, extras=()):

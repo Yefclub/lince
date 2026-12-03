@@ -129,6 +129,25 @@ def test_pptx_pontas_do_conector(tmp_path, inicio, fim, texto, mermaid):
     assert f'n1["{primeiro}"]' in md and f'n2["{segundo}"]' in md and f"n1 {mermaid} n2" in md
 
 
+def test_slide_do_pptx_com_formas_demais_fica_sem_diagrama_e_registrado(tmp_path, monkeypatch):
+    from lince import office
+
+    monkeypatch.setattr(office, "FORMAS_FLUXO_MAX", 2)
+    prs, s = _slide()
+    a, b = [s.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(x), Inches(2), Inches(1), Inches(1)) for x in (0, 5)]
+    a.text, b.text = "Origem", "Destino"
+    c = s.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Inches(1), Inches(2), Inches(5), Inches(2))
+    c.begin_connect(a, 3)
+    c.end_connect(b, 1)
+    p = tmp_path / "denso.pptx"
+    prs.save(p)
+
+    r = lince.ler(p)
+
+    assert "Diagrama do slide" not in r.markdown and "Origem" in r.markdown
+    assert any(i.startswith("diagrama do slide 1: mais de") for i in r.metadados["partes_ilegiveis"])
+
+
 def test_dispersao_com_lacunas_cruza_os_eixos_pelo_indice(tmp_path):
     prs, slide = _slide()
     dados = XyChartData()

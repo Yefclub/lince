@@ -24,8 +24,8 @@ def agrupar(tarefas, pasta, max_itens=12):
         fonte = ImageFont.load_default(size=22)  # sem DejaVu (Windows, macOS): a fonte embutida do Pillow
     pequenas, resto = [], []
     for t in tarefas:
-        if t["modo"] in ("pagina", "tabela"):
-            resto.append(t)
+        if t["modo"] in ("pagina", "tabela") or t.get("detalhe") or t.get("vista_inteira"):
+            resto.append(t)  # o detalhe e os painéis lado a lado levam instrução própria, que a folha não leva
             continue
         with Image.open(f"{pasta}/ia/{t['id']}.png") as imagem:
             w, h = imagem.size
@@ -68,17 +68,20 @@ def agrupar(tarefas, pasta, max_itens=12):
         x += im.width + 24
         alt_linha = max(alt_linha, bloco_h)
     fecha()
-    novas = list(resto)
+    novas = [t for t in resto if not t.get("detalhe")]  # o detalhe é complemento: o teto de leituras o corta primeiro
     for lid, its in lotes.items():
         novas.append(
             {
                 "id": lid,
                 "modo": "lote",
                 "itens": [
-                    {"n": n, "tarefa": t["id"], "modo": t["modo"], "ancora": t.get("ancora", "")[:600]} for n, t in its
+                    {"n": n, "tarefa": t["id"], "modo": t["modo"], "ancora": t.get("ancora", "")[:600]}
+                    | ({"titulo": t["titulo"]} if t.get("titulo") else {})
+                    for n, t in its
                 ],
             }
         )
+    novas += [t for t in resto if t.get("detalhe")]
     mapa = {lid: [[n, t["id"]] for n, t in its] for lid, its in lotes.items()}
     for its in lotes.values():  # a tarefa original continua conhecida (2ª passada, auditoria)
         for _, t in its:

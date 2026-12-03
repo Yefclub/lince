@@ -407,13 +407,14 @@ def grafico_md(g, saldo=None, ilegiveis=None):
     return "\n".join(linhas)
 
 
-FORMAS_FLUXO_MAX = 500  # formas e conectores de um slide num diagrama; acima disso é outra coisa, ou arquivo hostil
+FORMAS_FLUXO_MAX = legados.FLUXO_FORMAS_MAX  # formas e conectores de um slide num diagrama; acima, outra coisa
 # (o rótulo procura o conector mais perto: o custo é rótulos × conectores)
 
 
-def fluxos_pptx(path):
+def fluxos_pptx(path, ilegiveis=None):
     """Diagrama de formas: caixas e setas (conectores ligados) viram arestas, com o rótulo da seta
-    (caixa de texto curta solta perto do conector, ex.: Sim/Não)."""
+    (caixa de texto curta solta perto do conector, ex.: Sim/Não). O slide com conector e mais de FORMAS_FLUXO_MAX
+    formas fica sem diagrama, em `ilegiveis`."""
     from pptx import Presentation
 
     prs = Presentation(path)
@@ -421,6 +422,8 @@ def fluxos_pptx(path):
     for n, slide in enumerate(prs.slides, 1):
         formas = list(slide.shapes)
         if len(formas) > FORMAS_FLUXO_MAX:
+            if ilegiveis is not None and any(sh._element.tag.endswith("}cxnSp") for sh in formas):
+                ilegiveis.append(f"diagrama do slide {n}: {legados.FLUXO_PULADO}")
             continue
         nomes = {sh.shape_id: (sh.text_frame.text.strip() if sh.has_text_frame else sh.name) for sh in formas}
         conectores, ligados = [], set()
@@ -489,11 +492,11 @@ def _cm(valor):
         return None
 
 
-def fluxos_odp(path):
+def fluxos_odp(path, ilegiveis=None):
     """Diagrama de formas do Impress: as formas com id e os conectores ligados a elas (draw:start-shape e
     draw:end-shape) viram arestas, com a direção pela ponta de seta do estilo do conector e o rótulo pelo texto do
     próprio conector ou por uma forma curta, sem ligação, perto dele (Sim/Não). Mesmo formato de `fluxos_pptx`. O
-    slide com mais de FORMAS_FLUXO_MAX formas fica sem diagrama, como no .pptx."""
+    slide com mais de FORMAS_FLUXO_MAX formas fica sem diagrama, em `ilegiveis`, como no .pptx."""
     with zipfile.ZipFile(path) as z:
         if "content.xml" not in z.namelist():
             return {}
@@ -531,7 +534,11 @@ def fluxos_odp(path):
                 x, y, w, h = (_cm(el.get(f"{_ODF_SVG}{k}")) for k in ("x", "y", "width", "height"))
                 if None not in (x, y, w, h):
                     soltas.append((t, x + w / 2, y + h / 2))
-        if not conectores or len(conectores) + len(soltas) + len(nomes) > FORMAS_FLUXO_MAX:
+        if not conectores:
+            continue
+        if len(conectores) + len(soltas) + len(nomes) > FORMAS_FLUXO_MAX:
+            if ilegiveis is not None:
+                ilegiveis.append(f"diagrama do slide {n}: {legados.FLUXO_PULADO}")
             continue
         rotulos = {}
         for t, cx, cy in soltas:
@@ -553,6 +560,79 @@ def fluxos_odp(path):
             arestas.append((nomes.get(a_, a_), seta, nomes.get(b_, b_), rotulo))
         out[n] = arestas
     return out
+
+
+def _series_xls(path, graficos, saldo, ilegiveis):
+    """Para cada gráfico do .xls, as séries com nome, categorias e valores lidos das células que as referências dos
+    BRAI apontam (pelo xlrd, uma aba por vez), ou [] quando alguma série não tem referência de valores: aí fica o
+    texto de antes, com o nome das séries. As células lidas saem do mesmo saldo dos gráficos OOXML."""
+    import xlrd
+    from xlrd.book import SUPBOOK_INTERNAL
+
+    def texto(valor):
+        if isinstance(valor, float) and valor.is_integer():
+            return str(int(valor))
+        return "" if valor is None else str(valor)
+
+    try:
+        livro = xlrd.open_workbook(path, on_demand=True)
+    except MemoryError:
+        raise
+    except Exception as e:  # noqa: BLE001 — o texto de antes, com o nome das séries, fica para cada gráfico
+        ilegiveis.append(f"gráficos: valores não lidos ({type(e).__name__})")
+        return [[] for _ in graficos]
+    saida = []
+    try:
+        abas = {}
+
+        def celulas(ref):
+            xti, l1, l2, c1, c2 = ref
+            if l2 < l1 or c2 < c1:
+                raise ValueError("área invertida")
+            # a referência 3D aponta o livro (SUPBOOK) e a aba pela ordem de todas as folhas, a de gráfico também; o
+            # xlrd só numera as planilhas
+            if xti >= len(livro._externsheet_info):
+                raise ValueError("referência a uma aba que não existe")
+            livro_ref, primeira, ultima = livro._externsheet_info[xti]
+            if livro_ref >= len(livro._supbook_types) or livro._supbook_types[livro_ref] != SUPBOOK_INTERNAL:
+                raise ValueError("referência a outro arquivo")
+            if (
+                primeira != ultima
+                or primeira >= len(livro._all_sheets_map)
+                or (n := livro._all_sheets_map[primeira]) < 0
+            ):
+                raise ValueError("referência a uma aba que não existe")
+            if n not in abas:
+                abas[n] = livro.sheet_by_index(n)
+            aba = abas[n]
+            l2, c2 = min(l2, aba.nrows - 1), min(c2, aba.ncols - 1)  # "A:A" são 65.536 linhas; as vazias do fim saem
+            quantas = max(l2 - l1 + 1, 0) * max(c2 - c1 + 1, 0)
+            if quantas > saldo[0]:
+                raise OverflowError
+            saldo[0] -= quantas
+            return [texto(aba.cell_value(i, j)) for i in range(l1, l2 + 1) for j in range(c1, c2 + 1)]
+
+        for g in graficos:
+            series = []
+            try:
+                for k, refs in enumerate(g["dados"]):
+                    if 1 not in refs:
+                        series = []
+                        break
+                    nome = " ".join(celulas(refs[0])) if 0 in refs else ""
+                    nome = nome or (g["series"][k] if k < len(g["series"]) else f"Série {k + 1}")
+                    cats = celulas(refs[2]) if 2 in refs else []
+                    series.append({"nome": nome, "cats": cats, "vals": celulas(refs[1]), "ref": ""})
+            except OverflowError:
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: teto de células dos gráficos")
+                series = []
+            except (ValueError, IndexError, xlrd.XLRDError) as e:
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: valores não lidos ({type(e).__name__})")
+                series = []
+            saida.append(series)
+    finally:
+        livro.release_resources()
+    return saida
 
 
 def mermaid_do_fluxo(arestas):
@@ -770,6 +850,19 @@ def planejar_office(path, pasta, ext=None):
                 ilegiveis.append(f"títulos: {corte}; os seguintes ficaram como texto")
 
         _complemento(titulos, "títulos", ilegiveis)
+    if ext == ".epub":  # o EPUB do LibreOffice não marca título: o sumário e o tamanho da letra dizem quais são
+
+        def titulos_epub():
+            nonlocal md
+            enchimento, achados, corte = _titulos_epub(path)
+            if enchimento:  # o título de enchimento do gravador ("Unknown Title") não é do documento
+                md = re.sub(rf"\A#\s+{re.escape(enchimento)}\s*(\n\n|\Z)", "", md.lstrip(), count=1)
+            if len(re.findall(r"(?m)^#{1,6} ", md)) < 2:  # quem marca os títulos (h1, h2...) já os tem no lugar certo
+                md = _com_titulos(md, achados)
+                if corte:
+                    ilegiveis.append(f"títulos: {corte}")
+
+        _complemento(titulos_epub, "títulos", ilegiveis)
     if ext in (".docx", ".docm", ".rtf") or ext in ODF:  # o leitor do corpo não entrega a imagem do cabeçalho
 
         def imagens_bordas():
@@ -868,7 +961,16 @@ def planejar_office(path, pasta, ext=None):
                 graficos, corte = legados.graficos_xls(o, os.path.getsize(path))
             if corte:
                 ilegiveis.append(f"gráficos: {corte}")
-            for g in (g for g in graficos if not g["oculto"]):  # o de aba oculta fica fora do corpo, como ela
+            visiveis = [g for g in graficos if not g["oculto"]]  # o de aba oculta fica fora do corpo, como ela
+            for g in (g for g in visiveis if g.get("series_alem")):
+                teto = legados._SERIES_XLS_MAX
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: mais de {teto} séries; o resto ficou de fora")
+            series = _series_xls(path, visiveis, saldo_graficos, ilegiveis)
+            for g, dados in zip(visiveis, series, strict=True):
+                if dados:  # os dados que o gráfico desenha, pelas referências das séries, como no .xlsx
+                    extras.append(grafico_md({"tipo": g["tipo"] or "tipo não identificado", "titulo": g["titulo"],
+                                              "series": dados}))  # fmt: skip
+                    continue
                 linhas = [f"**Gráfico ({g['tipo'] or 'tipo não identificado'}): {g['titulo'] or 'sem título'}**"]
                 if g["series"]:
                     linhas.append("Séries: " + ", ".join(g["series"]) + ".")
@@ -882,10 +984,28 @@ def planejar_office(path, pasta, ext=None):
             "gráficos",
             ilegiveis,
         )
+    if ext in (".ppt", ".pps", ".pot"):  # o PowerPoint 97-2003: o leitor do corpo entrega as caixas soltas
+
+        def diagramas_ppt():
+            import olefile
+
+            if not olefile.isOleFile(path):
+                return
+            with olefile.OleFileIO(path) as o:
+                fluxos = legados.fluxos_ppt(o, os.path.getsize(path), ilegiveis)
+            for n, arestas in fluxos.items():
+                extras.append(
+                    f"**Diagrama do slide {n}:**\n\n"
+                    + mermaid_do_fluxo(arestas)
+                    + "\n\n"
+                    + "\n".join(f"- {a} {seta} {b}" + (f" ({rot})" if rot else "") for a, seta, b, rot in arestas)
+                )
+
+        _complemento(diagramas_ppt, "diagramas", ilegiveis)
     if ext == ".odp":  # o leitor do corpo entrega as caixas soltas, sem as ligações
 
         def diagramas_odp():
-            for n, arestas in fluxos_odp(path).items():
+            for n, arestas in fluxos_odp(path, ilegiveis).items():
                 extras.append(
                     f"**Diagrama do slide {n}:**\n\n"
                     + mermaid_do_fluxo(arestas)
@@ -900,7 +1020,7 @@ def planejar_office(path, pasta, ext=None):
             nonlocal md
             partes = re.split(r"(?m)^(<!-- slide \d+ -->)$", md)
             inicio = {int(re.search(r"\d+", partes[k]).group()): k + 1 for k in range(1, len(partes), 2)}
-            for n, arestas in fluxos_pptx(io.BytesIO(limpeza.dados)).items():
+            for n, arestas in fluxos_pptx(io.BytesIO(limpeza.dados), ilegiveis).items():
                 texto = (
                     f"**Diagrama do slide {n}:**\n\n"
                     + mermaid_do_fluxo(arestas)
@@ -1268,6 +1388,137 @@ def _texto_comparavel(texto):
     """O texto sem a marcação que o leitor do corpo põe ou tira (ênfase, escape, código) e com os espaços
     normalizados: o título lido do RTF e o bloco do Markdown passam pela mesma regra."""
     return " ".join(re.sub(r"[*_`\\]", "", texto).split())
+
+
+# Do libepubgen (LibreOffice), só no pacote que ele gerou: o dc:title que grava quando não há título e a entrada do
+# sumário que põe na seção sem título. Noutro EPUB, "Section 2" pode ser título de verdade.
+_TITULOS_DE_ENCHIMENTO = {"Unknown Title"}
+_SECAO_SEM_NOME = re.compile(r"Section \d+")
+# parágrafos e filhos diretos percorridos na espinha para achar a letra do título: um livro de mil páginas tem perto de
+# 100 mil; acima disso, o título do documento sai do que foi visto, e o corte fica registrado
+TITULOS_EPUB_TRABALHO_MAX = 1_000_000
+TITULO_DO_DOCUMENTO = 1.5  # vezes a letra do corpo: o primeiro parágrafo desse tamanho é o título do documento
+
+
+def _titulos_epub(path):
+    """(título de enchimento ou "", [(nível, texto)], motivo do corte ou None) do EPUB: as entradas do sumário de
+    navegação (nav do EPUB 3 ou toc.ncx do EPUB 2), no nível da profundidade delas, e o título do documento, o primeiro
+    parágrafo da primeira seção com letra bem maior que a do corpo (pela folha de estilo do pacote)."""
+    import posixpath
+
+    import tinycss2
+
+    from .legados import TITULOS_MAX
+
+    with zipfile.ZipFile(path) as z:
+        nomes = set(z.namelist())
+
+        def xml(nome):
+            return xml_ou_nada(z.read(nome)) if nome in nomes else None
+
+        recipiente = xml("META-INF/container.xml")
+        raiz_opf = (
+            next((e.get("full-path") for e in recipiente.iter() if e.tag.endswith("rootfile")), None)
+            if (recipiente is not None)
+            else None
+        )
+        opf = xml(raiz_opf) if raiz_opf else None
+        if opf is None:
+            return "", [], None
+        pasta = posixpath.dirname(raiz_opf)
+        caminho = lambda href: posixpath.normpath(posixpath.join(pasta, unquote(href)))  # noqa: E731
+        titulo = next((e.text or "" for e in opf.iter() if e.tag.endswith("}title")), "").strip()
+        libepubgen = any(
+            e.tag.endswith("}meta") and e.get("name") == "generator" and "libepubgen" in (e.get("content") or "")
+            for e in opf.iter()
+        )
+        enchimento = titulo if libepubgen and titulo in _TITULOS_DE_ENCHIMENTO else ""
+        itens = {e.get("id"): e for e in opf.iter() if e.tag.endswith("}item")}
+        entradas = []  # (profundidade, texto)
+        nav = next((e for e in itens.values() if "nav" in (e.get("properties") or "").split()), None)
+        if nav is not None and (doc := xml(caminho(nav.get("href") or ""))) is not None:
+            navs = [e for e in doc.iter() if e.tag.endswith("}nav")]
+            # o sumário é o nav de epub:type "toc"; os outros (landmarks, page-list) não são títulos
+            sumario = [e for e in navs if "toc" in (e.get("{http://www.idpf.org/2007/ops}type") or "").split()]
+            for ol in sumario or navs[:1]:
+                # com pilha, na ordem do sumário: o aninhamento do arquivo não tem limite
+                pilha = [(lista, 1) for lista in reversed([f for f in ol if f.tag.endswith("}ol")])]
+                while pilha:
+                    no, nivel = pilha.pop()
+                    if no.tag.endswith("}ol"):
+                        pilha += [(li, nivel) for li in reversed([f for f in no if f.tag.endswith("}li")])]
+                        continue
+                    rotulo = next((f for f in no if f.tag.endswith("}a") or f.tag.endswith("}span")), None)
+                    if rotulo is not None:
+                        entradas.append((nivel, " ".join("".join(rotulo.itertext()).split())))
+                    pilha += [(sub, nivel + 1) for sub in reversed([f for f in no if f.tag.endswith("}ol")])]
+                break
+        elif (
+            ncx := next((e for e in itens.values() if e.get("media-type") == "application/x-dtbncx+xml"), None)
+        ) is not None:
+            if (doc := xml(caminho(ncx.get("href") or ""))) is not None:
+                for mapa in (e for e in doc.iter() if e.tag.endswith("}navMap")):
+                    pilha = [(ponto, 1) for ponto in reversed([f for f in mapa if f.tag.endswith("}navPoint")])]
+                    while pilha:
+                        ponto, nivel = pilha.pop()
+                        rotulo = next((f for f in ponto if f.tag.endswith("}navLabel")), None)
+                        textos = rotulo.iter() if rotulo is not None else ()
+                        texto = next((t for t in textos if t.tag.endswith("}text")), None)
+                        if texto is not None:
+                            entradas.append((nivel, " ".join((texto.text or "").split())))
+                        pilha += [(f, nivel + 1) for f in reversed([f for f in ponto if f.tag.endswith("}navPoint")])]
+        # o tamanho da letra de cada classe, pela folha do pacote; o do corpo é o que mais texto usa
+        tamanhos = {}
+        for item in itens.values():
+            if item.get("media-type") == "text/css" and (nome := caminho(item.get("href") or "")) in nomes:
+                folha = tinycss2.parse_stylesheet(z.read(nome).decode("utf-8", "replace"), True, True)
+                for regra in (r for r in folha if r.type == "qualified-rule"):
+                    seletor = tinycss2.serialize(regra.prelude).strip()
+                    for d in tinycss2.parse_blocks_contents(regra.content, True, True):
+                        if d.type == "declaration" and d.lower_name == "font-size":
+                            valor = next((t for t in d.value if t.type == "dimension" and t.lower_unit == "pt"), None)
+                            if valor is not None and re.fullmatch(r"\.[\w-]+", seletor):
+                                tamanhos[seletor[1:]] = valor.value
+        # cada seção uma vez: a espinha que repete o mesmo arquivo não faz reler nem reparsear
+        espinha = dict.fromkeys(
+            caminho(i.get("href") or "")
+            for e in opf.iter()
+            if e.tag.endswith("}itemref") and (i := itens.get(e.get("idref"))) is not None
+        )
+        primeiro, pesos, gasto = None, Counter(), 0
+        for nome in espinha:
+            if gasto > TITULOS_EPUB_TRABALHO_MAX or (doc := xml(nome)) is None:
+                continue
+            for p in (e for e in doc.iter() if e.tag.endswith("}p")):
+                nos = list(p.iter())  # o parágrafo inteiro, com os aninhados: é o que o texto e as classes percorrem
+                gasto += 1 + len(nos)
+                if gasto > TITULOS_EPUB_TRABALHO_MAX:
+                    break
+                letras = [tamanhos.get(c) for span in nos for c in (span.get("class") or "").split() if tamanhos.get(c)]
+                texto = " ".join("".join(p.itertext()).split())
+                if texto and letras:
+                    pesos[max(letras)] += len(texto)
+                    if primeiro is None:
+                        primeiro = (texto, max(letras))
+                elif texto and primeiro is None:
+                    primeiro = (texto, None)
+    achados, titulo_doc = [], None
+    if pesos and primeiro and primeiro[1] and primeiro[1] >= TITULO_DO_DOCUMENTO * pesos.most_common(1)[0][0]:
+        titulo_doc = primeiro[0]
+        achados.append((1, titulo_doc))
+    deslocamento = 1 if titulo_doc else 0
+    for nivel, texto in entradas:
+        if texto and not (libepubgen and _SECAO_SEM_NOME.fullmatch(texto)) and texto != titulo_doc:
+            achados.append((min(nivel + deslocamento, 6), texto))
+    corte = None
+    if gasto > TITULOS_EPUB_TRABALHO_MAX:
+        corte = f"teto de {TITULOS_EPUB_TRABALHO_MAX} elementos conferidos; o título do livro saiu só do começo dele"
+    if len(achados) > TITULOS_MAX:
+        achados = achados[:TITULOS_MAX]
+        corte = "; ".join(
+            filter(None, (corte, f"teto de {TITULOS_MAX} títulos lidos; os seguintes ficaram como texto"))
+        )
+    return enchimento, achados, corte
 
 
 def _com_titulos(md, titulos):

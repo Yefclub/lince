@@ -1,7 +1,9 @@
 """Leiautes de boletim: fundos de seção que não são figura e colunas lado a lado lidas uma de cada vez."""
 
 import io
+import re
 
+import pytest
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -440,3 +442,390 @@ def test_quadro_de_notas_da_tabela_nao_e_fundo_de_layout():
     assert _fundo_de_layout(de_cima, 0, objs, textos)
     lista = ["1) " + texto for texto in NOTAS]  # o item de lista numerada não é marca de nota
     assert _fundo_de_layout(de_cima, 0, [(caminho, de_cima)], _caixa_de_texto(de_cima, lista))
+
+
+def test_grafico_leva_o_titulo_da_secao_acima_da_prosa(tmp_path):
+    """O título da seção fica fora do recorte (há um parágrafo entre ele e o gráfico) e vai na instrução da leitura;
+    o gráfico logo abaixo de outro não herda o título de cima, e o cabeçalho corrido não é título."""
+    p = tmp_path / "secao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 770, ["Boletim trimestral do trabalho"], 14, fonte="Helvetica-Bold")
+    _linhas(c, 160, 690, ["Taxa de desocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 160, 670, CORPO, 8)
+    _grafico(c, 160, 440, "", quadro_interno=False)
+    _grafico(c, 160, 200, "Rendimento médio real", quadro_interno=False)
+    c.save()
+
+    desenhos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"), key=lambda t: -t.caixa[3])
+
+    assert len(desenhos) == 2
+    assert "TÍTULO DA SEÇÃO acima do recorte, fora da imagem" in desenhos[0].instrucao
+    assert "<<<\nTaxa de desocupação\n>>>" in desenhos[0].instrucao
+    assert "TÍTULO DA SEÇÃO" not in desenhos[1].instrucao
+
+
+def test_titulo_da_secao_vai_no_lote_com_o_numero_do_recorte(tmp_path):
+    """No lote, o título acompanha o número do recorte dele, e só ele."""
+    from lince.agrupamento import agrupar
+    from lince.instrucoes import instrucao
+
+    (tmp_path / "ia").mkdir()
+    tarefas = []
+    for k in range(3):
+        Image.new("RGB", (300, 120), (40 * k, 90, 160)).save(tmp_path / "ia" / f"t{k}.png")
+        tarefas.append(
+            {"id": f"t{k}", "modo": "desenho", "ancora": ""} | ({"titulo": "Taxa de juros"} if k == 1 else {})
+        )
+
+    (lote,), _ = agrupar(tarefas, str(tmp_path))
+    texto = instrucao(lote)
+
+    assert "TÍTULO DA SEÇÃO acima do recorte 2, fora da imagem" in texto and "<<<\nTaxa de juros\n>>>" in texto
+    assert texto.count("TÍTULO DA SEÇÃO") == 1
+
+
+def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
+    """Três seções com o mesmo parágrafo, palavra por palavra: a figura da segunda fica na segunda."""
+    p = tmp_path / "iguais.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Ocupação", 740), ("Desocupação", 560), ("Rendimento", 180))):
+        _linhas(c, 72, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 72, topo - 20, igual, 10, 13)
+        if k == 1:
+            _grafico(c, 150, topo - 330, "Taxa trimestral", quadro_interno=False)
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("Desocupação") < md.index("[figura") < md.index("Rendimento")
+
+
+def test_figura_fica_depois_do_ultimo_paragrafo_igual_da_propria_secao(tmp_path):
+    """Dentro da seção da figura, dois parágrafos terminam igual: ela fica depois do último deles, que é o que está
+    logo acima dela, e não entre os dois."""
+    p = tmp_path / "mesma_secao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    _linhas(c, 72, 740, ["Ocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 72, 720, igual, 10, 13)
+    _linhas(c, 72, 670, ["Desocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 72, 650, igual, 10, 13)
+    _linhas(c, 72, 600, igual, 10, 13)
+    _grafico(c, 150, 380, "Taxa trimestral", quadro_interno=False)
+    _linhas(c, 72, 300, ["Rendimento"], 16, fonte="Helvetica-Bold")
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("[figura") > md.rindex("mesmo trimestre.")
+
+
+def test_titulo_curto_a_esquerda_desempata_pela_secao_igual_e_nao_pela_que_contem(tmp_path):
+    """O título "Ocupação" está à esquerda do gráfico, sem cruzar a coluna dele, e a seção de antes se chama
+    "Ocupação informal": a figura fica na seção cujo título é igual, não na primeira que contém as mesmas palavras."""
+    p = tmp_path / "contem.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Ocupação informal", 740), ("Ocupação", 560), ("Rendimento", 180))):
+        _linhas(c, 72, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 72, topo - 20, igual, 10, 13)
+        if k == 1:
+            _grafico(c, 220, topo - 330, "Taxa trimestral", quadro_interno=False)
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    secao = re.search(r"^\W*Ocupação\W*$", md, re.M).start()
+    assert secao < md.index("[figura") < md.index("Rendimento")
+
+
+def test_titulo_da_coluna_do_grafico_ganha_do_titulo_mais_perto_na_barra_lateral(tmp_path):
+    """Na barra lateral, a última linha de um título de duas linhas fica um pouco mais perto do gráfico do que o título
+    da seção dele, na coluna do gráfico: a figura fica na seção da coluna dela (boletim da PNAD Contínua)."""
+    p = tmp_path / "lateral.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Taxa de Desocupação", 560), ("Sem carteira assinada", 180))):
+        _linhas(c, 220, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 220, topo - 20, igual, 10, 13)
+        if k == 0:
+            _grafico(c, 220, topo - 260, "Taxa trimestral", quadro_interno=False)
+    _linhas(c, 40, 572, ["População em Idade", "de Trabalhar"], 14, 16, fonte="Helvetica-Bold")  # 4 pt mais perto
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("Taxa de Desocupação") < md.index("[figura") < md.index("Sem carteira")
+
+
+def _mapa_com_detalhes(caminho, rotulos):
+    """Folheto de parque: o mapa grande (foto) no meio, estradas desenhadas por cima dele e, no topo, uma faixa de
+    mapas de detalhe lado a lado, encostados, cada um com o título numa aba preta."""
+    c = canvas.Canvas(str(caminho), pagesize=(792, 1224))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
+    c.setStrokeColorRGB(0.4, 0.4, 0.4)
+    c.setLineWidth(3)
+    c.lines([(60, 120, 400, 1000), (400, 1000, 700, 140)])  # estradas que saem do mapa
+    for k, rotulo in enumerate(rotulos):
+        x = 30 + 244 * k
+        c.setLineWidth(1)
+        # as ruas de cada painel vão até a borda dele, encostadas nas do vizinho
+        c.lines([(x, 990, x + 120, 1080), (x + 120, 1080, x + 244, 1000), (x + 60, 985, x + 180, 1110)])
+        c.circle(x + 120, 1050, 25)
+        if rotulo:
+            c.setFillColorRGB(0, 0, 0)
+            c.rect(x, 1115, 120, 20, stroke=0, fill=1)
+            c.setFillColorRGB(1, 1, 1)
+            _linhas(c, x + 6, 1121, [rotulo], 11, fonte="Helvetica-Bold")
+            c.setFillColorRGB(0, 0, 0)
+            _linhas(c, x + 130, 1000, ["Centro de visitantes", "0 0,5 km"], 7)
+    c.save()
+
+
+def test_mapas_de_detalhe_em_volta_da_foto_viram_um_recorte_por_painel(tmp_path):
+    """O desenho de página inteira em volta do mapa sai (a foto já é lida), mas os mapas de detalhe fora dela não se
+    perdem: um recorte por painel, cada um com o título dele."""
+    p = tmp_path / "mapa.pdf"
+    _mapa_com_detalhes(p, ["Fonte Velha", "Vila do Cânion", "Lago Oeste"])
+
+    tarefas = Leitor().preparar(p).tarefas
+    paineis = sorted((t for t in tarefas if t.tipo == "desenho"), key=lambda t: t.caixa[0])
+
+    assert [t.tipo for t in tarefas].count("imagem") == 1
+    assert len(paineis) == 3
+    for k, t in enumerate(paineis):
+        assert 30 + 244 * k - 8 <= t.caixa[0] and t.caixa[2] <= 30 + 244 * (k + 1) + 8  # o painel, sem o vizinho
+        assert t.caixa[1] >= 950  # nada do mapa grande
+        assert "painéis lado a lado" not in t.instrucao
+
+
+def test_foto_dentro_de_painel_que_nao_vira_figura_continua_lida(tmp_path):
+    """A foto pequena dentro de um painel vai na leitura dele; se o painel não fica como figura (aqui, as palavras dele
+    são as da tabela da página), a foto volta a ser lida sozinha em vez de sumir."""
+    p = tmp_path / "mapa.pdf"
+    c = canvas.Canvas(str(p), pagesize=(792, 1224))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
+    c.setStrokeColorRGB(0.4, 0.4, 0.4)
+    c.lines([(60, 120, 400, 1000), (400, 1000, 700, 140)])  # o desenho de página inteira em volta do mapa
+    c.lines([(30, 990, 150, 1080), (150, 1080, 274, 1000), (90, 985, 210, 1110)])  # o painel de detalhe
+    foto = io.BytesIO()
+    Image.effect_noise((100, 70), 60).convert("RGB").save(foto, "PNG")
+    c.drawImage(ImageReader(foto), 170, 1010, 100, 70)  # a foto dentro do painel
+    c.setFillColorRGB(0, 0, 0)
+    _linhas(c, 36, 1121, ["Fonte Velha"], 11, fonte="Helvetica-Bold")
+    _linhas(c, 160, 1000, ["Centro de visitantes", "0 0,5 km"], 7)
+    linhas = [("Local", "Centro", "Distância"), ("Fonte Velha", "de visitantes", "0,5 km"), ("Lago", "Fonte", "1 km")]
+    for r, linha in enumerate([*linhas, ("Velha", "Centro", "2 km")]):
+        for k, texto in enumerate(linha):
+            c.drawString(450 + 100 * k, 140 - 14 * r, texto)
+    c.save()
+
+    tarefas = Leitor().preparar(p).tarefas
+
+    assert not [t for t in tarefas if t.tipo == "desenho"]
+    assert sorted(t.caixa[0] > 100 for t in tarefas if t.tipo == "imagem") == [False, True]  # o mapa e a foto
+
+
+def test_painel_sem_texto_leva_a_faixa_inteira_avisada(tmp_path):
+    """Sem texto num dos painéis, a divisão não se confirma: a faixa vai inteira e a leitura é avisada."""
+    p = tmp_path / "mapa.pdf"
+    _mapa_com_detalhes(p, ["Fonte Velha", "", "Lago Oeste"])
+
+    (faixa,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"]
+
+    assert faixa.caixa[0] <= 30 and faixa.caixa[2] >= 30 + 3 * 244
+    assert "vários painéis lado a lado" in faixa.instrucao
+
+
+def test_prosa_com_fundo_em_cada_linha_em_volta_da_foto_fica_no_texto(tmp_path):
+    """O parágrafo com fundo atrás de cada linha (larguras diferentes, como barras) encostado na foto de um gráfico não
+    vira painel: só a foto é lida, e a prosa fica no texto."""
+    p = tmp_path / "relatorio.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 240), 40).convert("RGB").save(imagem, "PNG")
+    c.setFillColorRGB(0.93, 0.95, 0.98)
+    c.rect(70, 240, 471, 248, stroke=0, fill=1)  # o mesmo fundo atrás da foto: um desenho só, com ela no meio
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 72, 240, 432, 248)
+    frase = "Os estoques globais de petróleo caíram no trimestre e devem cair de novo no próximo, pelo corte de"
+    for topo in (578, 240):
+        for k in range(6):
+            y = topo - 15 * (k + 1)
+            texto = frase[: len(frase) - 9 * k]
+            c.setFillColorRGB(0.93, 0.95, 0.98)
+            c.rect(70, y, 471, 15, stroke=0, fill=1)
+            c.rect(72, y + 1, c.stringWidth(texto, "Helvetica", 10) + 2, 13, stroke=0, fill=1)
+            c.setFillColorRGB(0, 0, 0)
+            _linhas(c, 73, y + 4, [texto], 10)
+    c.save()
+
+    leitor = Leitor()
+    plano = leitor.preparar(p)
+
+    assert [t.tipo for t in plano.tarefas] == ["imagem"]
+    assert leitor.concluir(plano, {}).markdown.count("Os estoques globais de petróleo caíram") == 12
+
+
+def test_rotulo_vertical_da_capa_sai_da_prosa_inteiro(tmp_path):
+    """O rótulo grande na vertical, na margem da capa, não fica partido no meio dos parágrafos: vai num bloco só."""
+    p = tmp_path / "capa.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 68, 560, ["Seção um"], 16, fonte="Helvetica-Bold")
+    frase = [
+        "O telescópio vai observar uma parte do espaço e do tempo nunca vista antes, na época",
+        "em que as primeiras estrelas e galáxias se formaram, há mais de treze bilhões de anos, e",
+        "foi projetado para ver essa luz infravermelha",
+        "com resolução e sensibilidade sem precedentes.",
+    ]
+    _linhas(c, 68, 535, frase, 10, 14)
+    _linhas(c, 68, 440, ["Seção dois"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 68, 415, ["O telescópio também vai estudar os planetas do sistema solar e de outras estrelas."], 10)
+    for palavra, y in (("Selo", 330), ("fatos", 470)):
+        c.saveState()
+        c.translate(560, y)
+        c.rotate(90)
+        _linhas(c, 0, 0, [palavra], 60, fonte="Helvetica-Bold")
+        c.restoreState()
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert "luz infravermelha com resolução" in md
+    assert md.rstrip().endswith("Selo fatos")
+    assert md.count("Selo") == 1 and md.count("fatos") == 1
+
+
+def test_sombreado_da_previsao_vai_na_leitura_da_tabela(tmp_path):
+    """Na página, o sombreado das colunas de previsão dentro de uma tabela que vai para a leitura visual não vira uma
+    segunda tarefa: a da tabela já o mostra."""
+    p = tmp_path / "previsao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    for k in range(4, 7):  # uma faixa por coluna de previsão, com o fio entre elas
+        c.setFillColorRGB(0.85, 0.85, 0.85)
+        c.rect(178 + 55 * k, 468, 54, 258, stroke=0, fill=1)
+        c.setStrokeColorRGB(0.5, 0.5, 0.5)
+        c.line(178 + 55 * k, 468, 178 + 55 * k, 726)
+    c.setFillColorRGB(0, 0, 0)
+    _linhas(c, 40, 715, ["Produto"], fonte="Helvetica-Bold")
+    for k in range(7):
+        _linhas(c, 200 + 55 * k, 715, [str(2019 + k)], fonte="Helvetica-Bold")
+    c.setFont("Helvetica", 9)
+    for n in range(12):
+        c.drawString(40, 695 - 20 * n, f"Combustível {n + 1}")
+        for k in range(7):
+            if (n + k) % 3:  # células vazias: a tabela vai para a leitura visual
+                c.drawRightString(230 + 55 * k, 695 - 20 * n, f"{(n + 1) * (k + 3) * 1.25:.2f}")
+    c.save()
+
+    assert [t.tipo for t in Leitor().preparar(p).tarefas] == ["tabela"]
+
+
+def test_rotulo_desenhado_duas_vezes_sai_uma_vez(tmp_path):
+    """O gráfico exportado com sombra desenha cada rótulo duas vezes, quase no mesmo lugar: o texto e a leitura do
+    gráfico recebem um rótulo só ("1.25", não "1.251.25"); a palavra repetida de propósito na prosa fica."""
+    p = tmp_path / "sombra.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 740, ["O preço subiu muito muito acima da previsão do trimestre anterior."], 10)
+    c.rect(150, 450, 300, 200)
+    c.lines([(150 + 20 * k, 480 + 9 * ((k * 5) % 7), 170 + 20 * k, 480 + 9 * (((k + 1) * 5) % 7)) for k in range(14)])
+    for dx, dy in ((0, 0), (0.4, -0.2)):
+        for k, valor in enumerate(("1.00", "1.25", "1.50", "1.75")):
+            _linhas(c, 125 + dx, 460 + 50 * k + dy, [valor], 7)
+        _linhas(c, 200 + dx, 630 + dy, ["preço médio do diesel"], 7)
+    c.save()
+
+    plano = Leitor().preparar(p)
+    md = Leitor().concluir(plano, {}).markdown
+    (grafico,) = [t for t in plano.tarefas if t.tipo == "desenho"]
+
+    assert "1.251.25" not in md and md.count("1.25") == 1
+    assert md.count("preço médio do diesel") == 1
+    assert "muito muito" in md
+    assert "1.251.25" not in grafico.instrucao and "1.25 1.25" not in grafico.instrucao
+
+
+def test_rotulo_dobrado_sai_uma_vez_mesmo_com_copia_que_o_texto_nao_trouxe():
+    """Os itens provam três rótulos dobrados, mas o extrator do texto só trouxe dois deles (o terceiro gráfico ficou de
+    fora do texto, como na p. 19 do STEO de nov/2024): as duas emendas que estão no texto saem."""
+    from lince import pdf
+
+    itens = [_item(x + dx, y, "2022", tamanho=6) for x, y in ((176, 597), (316, 597), (177, 76)) for dx in (0, 0.8)]
+    md = "Produção 2022 2022 forecast\n\nConsumo 2022 2022 forecast\n"
+
+    texto, sobram = pdf._sem_texto_dobrado(md, itens)
+
+    assert texto == "Produção 2022 forecast\n\nConsumo 2022 forecast\n"
+    assert len(sobram) == 3
+
+
+def test_milhares_de_rotulos_dobrados_nao_prendem_a_pagina():
+    """5 mil rótulos desenhados duas vezes e o texto com as cópias emendadas: uma varredura do texto por rótulo levava
+    11 s. Acima do teto, as emendas ficam no texto (nada some) e as cópias saem dos itens."""
+    import time
+
+    from lince import pdf
+
+    itens = [_item(10, 20.0 * k + d, f"r{k}") for k in range(5000) for d in (0, 0.5)]
+    md = " ".join(f"r{k}r{k}" for k in range(5000))
+    inicio = time.perf_counter()
+
+    avisos = []
+    texto, sobram = pdf._sem_texto_dobrado(md, itens, avisos)
+
+    assert time.perf_counter() - inicio < 2
+    assert texto == md and len(sobram) == 5000
+    assert avisos == ["rótulos dobrados demais: as cópias ficaram emendadas no texto"]  # o corte não é silencioso
+
+
+def test_milhares_de_rotulos_verticais_grandes_nao_prendem_a_pagina():
+    """Rótulo vertical de capa são um ou dois; 5 mil, cada um procurado no texto inteiro, é arquivo hostil: o texto
+    fica como está, e o corte vira pendência da página."""
+    import time
+
+    from lince import pdf
+
+    itens = [_item(560, 20.0 * k, f"selo{k}", tamanho=60, girado=90) for k in range(5000)]
+    md = "\n\n".join(f"Parágrafo {k} do relatório selo{k}" for k in range(5000))
+    inicio = time.perf_counter()
+
+    avisos = []
+    texto = pdf._rotulo_vertical(md, itens, avisos)
+
+    assert time.perf_counter() - inicio < 2
+    assert texto == md
+    assert avisos == ["rótulos verticais demais: ficaram onde o extrator os pôs no texto"]
+
+
+def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):
+    """O "20" desenhado duas vezes no eixo do gráfico vira "2020" no texto; o ano 2020 da prosa é igual e não pode virar
+    "20". Sem como dizer qual "2020" é a emenda, o texto fica como está."""
+    p = tmp_path / "ano.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 740, ["Em 2020 o preço do diesel subiu acima da previsão do trimestre anterior."], 10)
+    c.rect(150, 450, 300, 200)
+    c.lines([(150 + 20 * k, 480 + 9 * ((k * 5) % 7), 170 + 20 * k, 480 + 9 * (((k + 1) * 5) % 7)) for k in range(14)])
+    for dx, dy in ((0, 0), (0.4, -0.2)):
+        for k, valor in enumerate(("10", "20", "30", "40")):
+            _linhas(c, 130 + dx, 460 + 50 * k + dy, [valor], 7)
+    c.save()
+
+    md = Leitor().concluir(Leitor().preparar(p), {}).markdown
+
+    assert "Em 2020 o preço" in md
+
+
+@pytest.mark.parametrize("titulo", ["## Rendimento", "**Rendimento**"])
+def test_secao_da_figura_termina_no_titulo_seguinte_com_ou_sem_marca(titulo):
+    """A seção da figura vai até o título seguinte, com # ou só em negrito (o mesmo que acha o começo dela): o parágrafo
+    igual da seção de baixo não puxa a figura para lá."""
+    from lince.montagem import _ultimo_da_secao
+
+    igual = "não apresentou variação significativa."
+    blocos = ["**Desocupação**", igual, igual, titulo, igual]
+
+    assert _ultimo_da_secao(blocos, [1, 2, 4], 0, 4) == 2

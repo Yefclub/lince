@@ -14,7 +14,7 @@ import re  # noqa: F401
 import threading
 import time
 import zipfile  # noqa: F401
-from collections import OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +32,7 @@ from .pdf_colunas import confundidas as colunas_confundidas
 from .pdf_colunas import fundidas as colunas_fundidas
 from .pdf_colunas import refazer as refazer_colunas
 from .pdf_colunas import refazer_em_colunas
-from .pdf_figuras import agrupar_figuras, faixa_ilustrada, paineis_panorama, papel_retangulo
+from .pdf_figuras import agrupar_figuras, faixa_ilustrada, paineis_lado_a_lado, paineis_panorama, papel_retangulo
 from .pdf_formulario import abrir_pdf, campos_visiveis, com_rotulos
 from .pdf_formulas import localizar_formulas
 from .pdf_grade import aplicar as aplicar_grades
@@ -124,6 +124,21 @@ def _tique():
 # as 50 páginas A4 de uma faixa (0,13 milhão cada); passando dele, a vez acaba, e a página seguinte fica para a próxima.
 FUNDOS_PX_MAX = 20_000_000
 PESADA = "conteúdo demais para a análise visual"
+
+
+CAIXAS_OCR_MAX = 20_000  # retângulos de texto por página: uma página de livro escaneado tem uns mil
+
+
+def _caixas_de_texto(page, ox, oy):
+    tp = page.get_textpage()
+    try:
+        caixas = []
+        for k in range(min(tp.count_rects(), CAIXAS_OCR_MAX)):
+            l, b, r, t = tp.get_rect(k)
+            caixas.append((l - ox, b - oy, r - ox, t - oy))
+        return caixas
+    finally:
+        tp.close()
 
 
 def texto_pdfium(page):
@@ -264,6 +279,8 @@ def planejar_pdf(path, pasta):
             {"tecnicas": ["não conferido"], "texto": "", "alerta": f"{NAO_CONFERIDO}: {faixa} ({motivo})"}
         )
     pendentes += [f"{faixa}: não lidas ({motivo})" for faixa, motivo in _faixas(nao_lidas)]
+    # os recortes ampliados dos scans por último: o teto de leituras corta eles antes de qualquer página
+    tarefas.sort(key=lambda t: bool(t.get("detalhe")))
     plano = {"tipo": "pdf", "paginas": paginas, "paginas_total": total, "tarefas": tarefas, "texto_oculto": seguranca,
              "pendentes": pendentes}  # fmt: skip
     if propriedades:
@@ -609,6 +626,8 @@ def _coleta(doc, i):
             "texto": texto_pdfium(page),
             "formulario": campos_visiveis(doc, page),
             "texto_visivel": texto_visivel,
+            # a camada invisível de OCR: as caixas dizem o que é texto no scan e o que é figura
+            "caixas_ocr": [] if texto_visivel else _caixas_de_texto(page, ox, oy),
         }
     finally:
         page.close()
@@ -1033,6 +1052,100 @@ def _sem_marca_dagua(md, itens):
     return md, marcas
 
 
+DOBRADO_X = 0.3  # deslocamento, em fração do corpo da letra, da segunda cópia do mesmo rótulo (sombra, negrito falso)
+DOBRADO_Y = 0.15
+# caracteres varridos para juntar as cópias: uma varredura do texto da página por rótulo dobrado. Uma página de
+# gráficos da EIA tem perto de 100 rótulos dobrados e 10 mil caracteres (1 milhão); a hostil, com milhares de rótulos
+# e um texto longo, levaria minutos
+DOBRADO_TRABALHO_MAX = 20_000_000
+
+
+def _sem_texto_dobrado(md, itens, avisos=None):
+    """O rótulo desenhado duas vezes quase no mesmo lugar (a sombra ou o negrito falso de um gráfico exportado) sai
+    uma vez só: o extrator emenda as duas cópias ("1.251.25", "dieselmonthly retail diesel"), e o número emendado
+    vai errado para o texto e para a leitura do gráfico. Só junta no texto as cópias que os itens provam, uma
+    emenda por cópia, e só quando o texto não tem mais emendas do que as cópias provadas (um "2020" da prosa, ao lado
+    do "20" dobrado do gráfico, deixa tudo como está). Pode ter menos: a cópia que o extrator não pôs ao lado da outra
+    não vira emenda. Acima de DOBRADO_TRABALHO_MAX as cópias ficam no texto, e `avisos` recebe o motivo."""
+    por_texto = defaultdict(list)
+    for x in itens:
+        if (texto := x.text.strip()) and not x.text.startswith("[Image:"):
+            por_texto[texto].append(x)
+    copias, dobras = set(), Counter()
+    for texto, grupo in por_texto.items():
+        grupo.sort(key=lambda x: x.x)
+        for k, a in enumerate(grupo):
+            if id(a) in copias:
+                continue
+            for b in grupo[k + 1 :]:
+                _tique()
+                tamanho = max(a.font_size, b.font_size, 1)
+                if b.x - a.x > DOBRADO_X * tamanho:
+                    break
+                if (
+                    id(b) not in copias
+                    and abs(a.x - b.x) <= DOBRADO_X * tamanho
+                    and abs(a.y - b.y) <= DOBRADO_Y * tamanho
+                ):
+                    copias.add(id(b))
+                    dobras[texto] += 1
+    if not copias:
+        return md, itens
+    if len(dobras) * len(md) > DOBRADO_TRABALHO_MAX:  # o texto fica com as cópias emendadas, mas nada some dele
+        if avisos is not None:
+            avisos.append("rótulos dobrados demais: as cópias ficaram emendadas no texto")
+        return md, [x for x in itens if id(x) not in copias]
+    for texto, n in dobras.items():
+        _tique()
+        if texto + texto not in md and f"{texto} {texto}" not in md:
+            continue
+        t = re.escape(texto)
+        # a dupla começa ou termina numa fronteira; do outro lado, o extrator pode ter emendado o vizinho
+        padrao = rf"(?<![^\s*]){t} ?{t}(?![^\s*])" if len(texto) < 2 else rf"(?<![^\s*]){t} ?{t}|{t} ?{t}(?![^\s*])"
+        if len(re.findall(padrao, md)) <= n:
+            md = re.sub(padrao, lambda m, texto=texto: texto, md)
+    return md, [x for x in itens if id(x) not in copias]
+
+
+def _rotulo_vertical(md, itens, avisos=None):
+    """O rótulo grande escrito na vertical, na margem da capa ("NASA facts"), sai do meio da prosa, onde o extrator o
+    pôs (um título entre dois parágrafos, uma palavra emendada no fim de um), e vai inteiro num bloco no fim da
+    página. Só sai o pedaço achado uma vez, como bloco inteiro ou no fim de um bloco. Acima de DOBRADO_TRABALHO_MAX
+    os rótulos ficam onde o extrator os pôs, e `avisos` recebe o motivo."""
+    pedacos = []
+    girados = [
+        x
+        for x in itens
+        if x.rotation
+        and abs(abs(x.rotation) % 180 - 90) <= 5
+        and x.font_size >= MARCA_DAGUA_CORPO_MIN
+        and 0 < len(x.text.strip()) <= 40
+    ]
+    if len(girados) * len(md) > DOBRADO_TRABALHO_MAX:  # rótulo de capa são um ou dois: milhares é arquivo hostil
+        if avisos is not None:
+            avisos.append("rótulos verticais demais: ficaram onde o extrator os pôs no texto")
+        return md
+    for x in girados:
+        _tique()
+        texto = x.text.strip()
+        palavra = re.escape(texto)
+        inteiro = re.compile(rf"(?m)^(?:#{{1,6}}[ \t]+)?(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")
+        no_fim = re.compile(rf"(?m)(?<=\S)[ \t]+(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")
+        for padrao in (inteiro, no_fim):
+            if len(padrao.findall(md)) == 1:
+                m = padrao.search(md)
+                antes, depois = md[: m.start()].rstrip(), md[m.end() :].lstrip()
+                # o título posto no meio de uma frase: ela volta a ser um parágrafo só
+                emenda = " " if padrao is inteiro and antes[-1:].isalnum() and depois[:1].islower() else "\n\n"
+                md = f"{antes}{emenda}{depois}" if antes and depois else antes or depois
+                # de baixo para cima no giro de 90°, de cima para baixo no de 270°
+                pedacos.append((x.y if x.rotation % 360 < 180 else -x.y, texto))
+                break
+    if not pedacos:
+        return md
+    return f"{md}\n\n{' '.join(t for _, t in sorted(pedacos))}"
+
+
 def _bordas_soltas(md, itens, H):
     """Separa do parágrafo a linha de cabeçalho ou rodapé que o extrator colou nele ("…pro rata die. Empresa · Página
     1 de 3"): a linha mais alta e a mais baixa da página, quando estão na faixa da borda, viram blocos próprios, e a
@@ -1109,6 +1222,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     origem_texto = "pdf-inspector"
     if eh_ocr and len(alt.strip()) > 200 and lixo(alt) < 0.02:
         md, origem_texto = alt, "pdfium"  # p.ex. a p.4 do manual da Falcon
+    avisos = []  # o que um teto deixou como o extrator entregou: vira pendência da página
+    if not eh_ocr:
+        md, itens_pg = _sem_texto_dobrado(md, itens_pg, avisos)
     campos, campos_visuais, erro_campos, posicoes_campos = col["formulario"]
     if campos and not rotacao:
         campos = com_rotulos(campos, posicoes_campos, itens_pg, W)
@@ -1117,6 +1233,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     if not (eh_ocr or rotacao or ocultos or campos) and all(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs):
         md = _duas_colunas(md, itens_pg, W)
     md, marcas_dagua = _sem_marca_dagua(md, itens_pg)
+    if not (eh_ocr or rotacao):
+        md = _rotulo_vertical(md, itens_pg, avisos)
+    pendentes += [f"página {i + 1}: {aviso}" for aviso in avisos]
     if not (eh_ocr or rotacao or campos):
         filetes_verticais = [
             bx for tipo, bx in objs if tipo == c.FPDF_PAGEOBJ_PATH and bx[2] - bx[0] <= 2.5 < bx[3] - bx[1]
@@ -1232,7 +1351,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             regioes.append(("tabela", caixa))
     papeis = col.get("papeis", {})
     imagens = [g for tp, g in regioes if tp == "imagem"]
-    recortes_exatos = set()
+    recortes_exatos, vista_inteira, fotos_do_painel = set(), set(), {}
     panorama = paineis_panorama(objs, W, H, itens_pg, papeis, imagens, _tique)
     if not panorama:
         caminhos_visiveis = col.get("caminhos_visiveis")
@@ -1249,9 +1368,22 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         recortes_exatos = {id(imagem), *(id(g) for g in paineis)}
         regioes = [(tp, imagem if tp == "imagem" else g) for tp, g in regioes]
         figuras = [(g, g, True) for g in paineis]
+    fotos = [rr for tp, rr in regioes if tp == "imagem"]
+    for g, _, _ in figuras if not panorama else ():
+        grandes = [f for f in fotos if _sobrepoe(g, f) > 0.5]
+        if grandes and sum(_area(f) for f in grandes) < ENCOBERTA_MAX * _area(g):
+            # O desenho de página inteira em volta de um mapa sai (a foto já é lida), mas o que fica fora dela (os
+            # mapas de detalhe, a legenda) é figura própria, um recorte por painel.
+            vistas = _fora_das_fotos(objetos_figuras, papeis, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
+            vista_inteira.update(id(d) for d, incerta in vistas if incerta)
+            figuras = [*figuras, *((d, d, False) for d, _ in vistas)]
+            # a foto pequena dentro de um painel vai na leitura dele, se o painel ficar como figura
+            fotos_do_painel = {id(d): [id(f) for f in fotos if _sobrepoe(f, d) > 0.9] for d, _ in vistas}
+            break
     for g, desenho, figura_identificada in figuras:
         _tique()
-        if any(_sobrepoe(g, rr) > 0.5 for tp, rr in regioes if tp == "imagem"):
+        fotos_dentro = fotos_do_painel.get(id(desenho), ())
+        if any(_sobrepoe(g, rr) > 0.5 for tp, rr in regioes if tp == "imagem" and id(rr) not in fotos_dentro):
             continue
         if not figura_identificada and parte_de_tabela(g, [rr for tp, rr in regioes if tp == "tabela"]):
             continue
@@ -1269,6 +1401,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         )
         if not figura_identificada and dentro and sum(w in palavras_tabela for w in dentro) / len(dentro) > 0.6:
             continue
+        if fotos_dentro:
+            regioes = [(tp, rr) for tp, rr in regioes if id(rr) not in fotos_dentro]
         regioes.append(("desenho", desenho))
     # Quando a tabela nativa contém rótulos do gráfico, só a estrutura tabular sai do texto.
     for k, tb in enumerate(tabelas):
@@ -1396,7 +1530,25 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     if rota == "nativa":
         return info, None
     retrato = (H >= W) if rotacao in (0, 180) else (W >= H)  # como é exibida: a de pé ganha o dobro e é dividida
-    fator = (2 * 1568 / max(W, H) if retrato else 1568 / max(W, H)) if rota == "pagina" else escala(W, H, 2.0)
+    # A camada invisível de um scan representa a mesma folha que o recorte. Uma foto
+    # parcial, uma imagem composta de fatias ou um texto digital sobreposto não bastam.
+    so_ocr = (
+        rota != "pagina"
+        and not registro
+        and origem_texto == "pdfium"
+        and len(regioes) == 1
+        and not col["texto_visivel"]
+        and any(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs)
+        and any(_sobrepoe((0, 0, W, H), bx) >= 0.99999 for bx in imgs)
+    )
+    base = escala(W, H, 2.0)
+    # o scan com OCR é renderizado ampliado: a página inteira volta à escala de sempre e as figuras dela vão também
+    # num recorte com o detalhe que a página inteira não mostra
+    fator = (
+        (2 * 1568 / max(W, H) if retrato else 1568 / max(W, H))
+        if rota == "pagina"
+        else escala(W, H, DETALHE_ESCALA if so_ocr and not rotacao else 2.0)
+    )
     texto_fora_do_scan = []
     if (
         rota == "pagina"
@@ -1517,16 +1669,6 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         else:
             full = img
             itens = [t for t in itens_pg if not t.text.startswith("[Image:")]
-            # A camada invisível de um scan representa a mesma folha que o recorte. Uma foto
-            # parcial, uma imagem composta de fatias ou um texto digital sobreposto não bastam.
-            so_ocr = (
-                not registro
-                and origem_texto == "pdfium"
-                and len(regioes) == 1
-                and not col["texto_visivel"]
-                and any(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs)
-                and any(_sobrepoe((0, 0, W, H), bx) >= 0.99999 for bx in imgs)
-            )
             for j, (tipo, cx) in enumerate(regioes, 1):
                 l, b, r, t = cx
                 m = 0 if id(cx) in recortes_exatos else 6
@@ -1550,6 +1692,16 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     continue
                 tid = f"p{i + 1:03d}-r{j}"
                 recorte = de_pe(full.crop(box), rotacao)  # de pé, como a página é exibida
+                ampliada = None
+                if so_ocr and tipo == "imagem" and fator > base:
+                    from PIL import Image
+
+                    tamanho = tuple(max(1, round(n * base / fator)) for n in recorte.size)
+                    # na metade exata, a média de 2 × 2 pixels: o mesmo que renderizar na escala de sempre, mais rápido
+                    reduzida = recorte.reduce(2) if fator == 2 * base else None
+                    if reduzida is None or reduzida.size != tamanho:
+                        reduzida = recorte.resize(tamanho, Image.Resampling.LANCZOS)
+                    ampliada, recorte = recorte, reduzida
                 chave = hashlib.sha256(recorte.tobytes()).hexdigest()
                 if so_ocr and tipo == "imagem":
                     info["ocr_da_imagem"] = cache.get(chave, tid)
@@ -1560,6 +1712,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     continue
                 cache[chave] = tid
                 recorte.save(f"{pasta}/ia/{tid}.png")
+                if ampliada is not None:
+                    _detalhes_do_scan(ampliada, box, col.get("caixas_ocr", []), fator, H, tid, i, pasta, tarefas, info)
                 dentro = [x for x in itens if l - 2 <= x.x <= r + 2 and b - 2 <= x.y <= t + 2]
                 ancora = " ".join(x.text for x in sorted(dentro, key=lambda x: (-x.y, x.x)))
                 if tipo == "tabela":
@@ -1573,6 +1727,11 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 linha_acima = acima[0].text.strip()[:ANCORA_MAX] if acima else ""
                 # e a linha antes dela: a frase que fecha o parágrafo acima da figura pode se repetir na página
                 anterior = next((x.text.strip() for x in acima if x.y > acima[0].y + acima[0].height / 2), "")
+                titulo = (
+                    _titulo_acima(itens, cx, [o for _, o in regioes if o is not cx], H) if tipo == "desenho" else ""
+                )
+                # o título da seção, a qualquer distância: desempata a âncora quando parágrafos terminam igual
+                secao = _titulo_acima(itens, cx, [], H, secao=True)
                 tarefas.append(
                     {
                         "id": tid,
@@ -1580,6 +1739,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "ancora": ancora[:3000],
                         "pagina": i,
                         "caixa": visivel,
+                        **({"titulo": titulo} if titulo else {}),
+                        **({"vista_inteira": True} if id(cx) in vista_inteira else {}),
                     }
                 )
                 info["regioes"].append(
@@ -1587,6 +1748,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "tarefa": tid,
                         "depois_de": linha_acima,
                         **({"linha_antes": anterior[-ANCORA_MAX:]} if anterior else {}),
+                        **({"secao": secao} if secao else {}),
                         "texto_dentro": ancora,
                         **({"desenho": True} if tipo == "desenho" else {}),
                         **(
@@ -1624,8 +1786,146 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     return info, (fator, recortar, bool(campos_visuais))
 
 
+DETALHE_ESCALA = 4.0  # escala do scan com OCR: o dobro de pixels da página inteira nas figuras dele
+DETALHE_MARGEM = 16  # px em volta da figura no recorte ampliado
+
+
+def _detalhes_do_scan(ampliada, box, caixas_ocr, fator, H, tid, i, pasta, tarefas, info):
+    """As figuras de uma página escaneada vão também num recorte ampliado, depois da leitura da página inteira, que
+    continua com todos os pixels: as caixas da camada de OCR marcam o que é texto, e o traço fora delas é a figura.
+    Sem caixas, não há como separar texto de figura: nada é ampliado."""
+    from .cobertura_scan import figuras_do_scan
+
+    if not caixas_ocr:
+        return
+    textos = [
+        (l * fator - box[0], (H - t) * fator - box[1], r * fator - box[0], (H - b) * fator - box[1])
+        for l, b, r, t in caixas_ocr
+    ]
+    for k, (l, t, r, b) in enumerate(figuras_do_scan(ampliada, textos, _tique), 1):
+        l, t = max(0, l - DETALHE_MARGEM), max(0, t - DETALHE_MARGEM)
+        r, b = min(ampliada.width, r + DETALHE_MARGEM), min(ampliada.height, b + DETALHE_MARGEM)
+        recorte = ampliada.crop((l, t, r, b))
+        recorte.thumbnail((1568, 1568))
+        did = f"{tid}-d{k}"
+        recorte.save(f"{pasta}/ia/{did}.png")
+        caixa = [(box[0] + l) / fator, H - (box[1] + b) / fator, (box[0] + r) / fator, H - (box[1] + t) / fator]
+        tarefas.append({"id": did, "modo": "imagem", "detalhe": True, "ancora": "", "pagina": i, "caixa": caixa})
+        info.setdefault("detalhes", []).append(did)
+
+
 ANCORA_MAX = 80  # caracteres da linha acima da figura que a montagem procura para pôr a figura depois dela
 TEXTO_FORA_MAX = 20_000  # caracteres do texto fora de um desenho guardados para a conferência dos rótulos
+TITULO_DISTANCIA = 120  # pt acima do desenho em que o título da seção ainda é dele (um parágrafo curto no meio)
+TITULO_TAMANHO = 1.15  # fonte maior que a do corpo por este fator faz a linha ser título
+
+
+def _titulo_acima(itens, caixa, outras, H, secao=False):
+    """O título da seção logo acima de um desenho, na coluna dele: o recorte não leva a prosa entre os dois, e sem o
+    título o modelo não sabe de que é o gráfico. Para em outra figura no caminho, que tem o próprio título; o
+    cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título. `secao`: o título da
+    seção a qualquer distância, só para desempatar o lugar da figura no texto; o da coluna da figura e, se ela não
+    tem, o de outra coluna (o título curto à esquerda, que não chega à coluna do gráfico)."""
+    l, _, r, t = caixa
+    if not itens:
+        return ""
+    # a fonte do corpo é a da letra mediana: os rótulos curtos de um gráfico são muitos itens e poucas letras
+    tamanhos = sorted((x.font_size, len(x.text)) for x in itens)
+    metade, corpo = sum(n for _, n in tamanhos) / 2, tamanhos[-1][0]
+    for tamanho, n in tamanhos:
+        metade -= n
+        if metade <= 0:
+            corpo = tamanho
+            break
+
+    def procurar(linhas, coluna):
+        for x in linhas:
+            if (x.y - t > TITULO_DISTANCIA and not secao) or x.y + x.height > (1 - BORDA) * H:
+                return ""
+            if any(o[0] < r and o[2] > l and t <= o[1] and o[3] <= x.y for o in outras):
+                return ""
+            if x.font_size < corpo * TITULO_TAMANHO:
+                continue
+            mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
+            if (
+                not coluna
+            ):  # sem a coluna, a linha é só o trecho emendado ao título, não o texto da outra coluna ao lado
+                k = mesma.index(x)
+                ini = fim = k
+                while ini and mesma[ini].x - (mesma[ini - 1].x + mesma[ini - 1].width) < x.font_size:
+                    ini -= 1
+                while fim + 1 < len(mesma) and mesma[fim + 1].x - (mesma[fim].x + mesma[fim].width) < x.font_size:
+                    fim += 1
+                mesma = mesma[ini : fim + 1]
+            texto = " ".join(y.text.strip() for y in mesma)
+            if (
+                not (secao or l - 20 <= mesma[0].x <= (l + r) / 2)
+                or sum(ch.isalpha() for ch in texto) < len(texto.replace(" ", "")) / 2
+            ):
+                return ""
+            return texto[:ANCORA_MAX]
+        return ""
+
+    for coluna in (True, False) if secao else (True,):
+        linhas = sorted(
+            (x for x in itens if x.y >= t and (not coluna or (x.x < r and x.x + x.width > l)) and x.text.strip()),
+            key=lambda x: x.y,
+        )
+        if achado := procurar(linhas, coluna):
+            return achado
+    return ""
+
+
+ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura
+PROSA_PALAVRAS, PROSA_LINHAS = 5, 3  # linhas de 5 palavras ou mais, 3 delas: parágrafo, não rótulos de um painel
+
+
+def _fora_das_fotos(objs, papeis, fotos, W, H, itens, fundo, grades):
+    """As figuras feitas só dos objetos que não tocam as fotos, cada uma dividida nos painéis lado a lado que tiver:
+    [(caixa, incerta)]. `incerta`: painéis cuja divisão não se confirma vão juntos, e a leitura é avisada. O recorte
+    que o texto em volta esticou para dentro de uma foto para na borda dela."""
+    indices = [
+        k
+        for k, (_, g) in enumerate(objs)
+        if g[2] - g[0] < 0.95 * W
+        and not any(g[0] < f[2] and g[2] > f[0] and g[1] < f[3] and g[3] > f[1] for f in fotos)
+    ]
+    soltos = [objs[k] for k in indices]
+    # o papel de cada retângulo (fundo de linha, moldura) segue o objeto: sem ele, a prosa sombreada vira figura
+    papeis_soltos = {n: papeis[k] for n, k in enumerate(indices) if k in papeis}
+    vistas = []
+    for g, desenho, _ in regioes_vetoriais(soltos, W, H, itens, papeis_soltos, fundo, grades):
+        desenho = list(desenho)
+        for f in fotos:
+            if g[3] <= f[1]:
+                desenho[3] = min(desenho[3], f[1])
+            elif g[1] >= f[3]:
+                desenho[1] = max(desenho[1], f[3])
+        if any(_sobrepoe(desenho, f) > 0 for f in fotos):
+            continue
+        # o fundo de cada linha de um parágrafo (larguras diferentes, como barras) não é painel: a prosa fica no texto
+        textos = [
+            x.text.strip()
+            for x in itens
+            if g[0] - 1 <= x.x and x.x + x.width <= g[2] + 1 and g[1] - 1 <= x.y <= g[3] and not x.text.startswith("[")
+        ]
+        frases = [t for t in textos if len(re.findall(r"[^\W\d_]{2,}", t)) >= PROSA_PALAVRAS]
+        if len(frases) >= PROSA_LINHAS and 2 * sum(map(len, frases)) >= sum(map(len, textos)):
+            continue
+        caixas = [
+            o for _, o in soltos if g[0] - 1 <= o[0] and o[2] <= g[2] + 1 and g[1] - 1 <= o[1] and o[3] <= g[3] + 1
+        ]
+        paineis = paineis_lado_a_lado(caixas, g, itens)
+        if paineis is None:
+            vistas.append((desenho, True))
+            continue
+        if not paineis:
+            vistas.append((desenho, False))
+            continue
+        # cada painel traz o próprio título: a altura é a dos objetos, sem o texto de fora que esticou o recorte
+        limites = [desenho[0], *(b for _, b in paineis[:-1]), desenho[2]]
+        vistas.extend(([a, g[1], b, g[3]], False) for a, b in zip(limites, limites[1:], strict=False))
+    return vistas
 
 
 def _texto_fora(itens, dentro):
@@ -1641,6 +1941,10 @@ def parte_de_tabela(desenho, tabelas) -> bool:
     """O sombreado de colunas, uma parte de uma tabela maior, já vai na leitura dela. O desenho do tamanho da "tabela"
     é o gráfico cujos rótulos o extrator alinhou: fica, e a tabela duvidosa é que sai."""
     return any(_sobrepoe(desenho, t) >= 0.9 and _sobrepoe(t, desenho) <= 0.5 for t in tabelas)
+
+
+def _area(g):
+    return max(0, g[2] - g[0]) * max(0, g[3] - g[1])
 
 
 def _sobrepoe(a, b):

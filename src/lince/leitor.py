@@ -731,10 +731,12 @@ def _tarefas(n) -> str:
 
 def pendencias_do_teto(cortadas, plano, motivo) -> list[str]:
     """As pendências das tarefas que passaram de um teto, pelas páginas que elas leriam: `páginas 188–207: {motivo}`
-    (faixas emendadas; o lote, pelas páginas dos recortes dele). A tarefa sem página (Office, HTML, imagem avulsa)
-    fica pelo id. `cortadas`: as tarefas do plano (`id`, `modo`, `pagina` a partir de 0, `itens` com `tarefa`)."""
+    (faixas emendadas; o lote, pelas páginas dos recortes dele). O detalhe ampliado de uma figura de página escaneada,
+    que é complemento da página lida, fica à parte: `página 12: detalhe ampliado não lido ({motivo})`. A tarefa sem
+    página (Office, HTML, imagem avulsa) fica pelo id. `cortadas`: as tarefas do plano (`id`, `modo`, `pagina` a
+    partir de 0, `itens` com `tarefa`, `detalhe`)."""
     originais = {t["id"]: t for t in plano.get("tarefas_originais", [])}
-    paginas, sem_pagina = set(), []
+    paginas, detalhes, sem_pagina = set(), set(), []
     for t in cortadas:
         if t.get("modo") == "lote":
             delas = [originais.get(it["tarefa"], {}).get("pagina") for it in t.get("itens", [])]
@@ -742,17 +744,24 @@ def pendencias_do_teto(cortadas, plano, motivo) -> list[str]:
             delas = [t.get("pagina")]
         delas = [p for p in delas if isinstance(p, int)]
         if delas:
-            paginas.update(delas)
+            (detalhes if t.get("detalhe") else paginas).update(delas)
         else:
             sem_pagina.append(t["id"])
-    faixas, ordem = [], sorted(paginas)
-    for p in ordem:
-        if faixas and faixas[-1][1] == p - 1:
-            faixas[-1][1] = p
-        else:
-            faixas.append([p, p])
-    texto = [f"página {a + 1}" if a == b else f"páginas {a + 1}–{b + 1}" for a, b in faixas]
-    return [f"{f}: {motivo}" for f in texto] + [f"{i}: {motivo}" for i in sem_pagina]
+
+    def faixas(numeros):
+        saida = []
+        for p in sorted(numeros):
+            if saida and saida[-1][1] == p - 1:
+                saida[-1][1] = p
+            else:
+                saida.append([p, p])
+        return [f"página {a + 1}" if a == b else f"páginas {a + 1}–{b + 1}" for a, b in saida]
+
+    return (
+        [f"{f}: {motivo}" for f in faixas(paginas)]
+        + [f"{f}: detalhe ampliado não lido ({motivo})" for f in faixas(detalhes)]
+        + [f"{i}: {motivo}" for i in sem_pagina]
+    )
 
 
 def _com_senha(caminho, senha, pasta) -> tuple[str, bool]:

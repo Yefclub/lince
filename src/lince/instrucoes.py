@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 PROMPT_PADRAO = files("lince").joinpath("prompts/leitura.md").read_text(encoding="utf-8")
-VERSAO_PROMPT = "leitura-v10"
+VERSAO_PROMPT = "leitura-v11"
 
 MODOS = {
     "pagina": "Página inteira de documento: transcreva tudo, na ordem de leitura.",
@@ -22,6 +22,12 @@ MODOS = {
     ),
 }
 
+# O título da seção fica fora do recorte quando há prosa entre ele e o desenho.
+TITULO = (
+    "TÍTULO DA SEÇÃO acima do recorte{}, fora da imagem (é o título do gráfico quando a imagem não traz um;"
+    " não transcreva como texto do recorte):"
+)
+
 
 def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = None) -> str:
     if t["modo"] == "lote":
@@ -32,10 +38,26 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
             " vira string vazia. Não misture o conteúdo de um recorte com o de outro."
         )
         for it in t["itens"]:
+            if it.get("titulo"):
+                out += "\n\n" + TITULO.format(f" {it['n']}") + f"\n<<<\n{it['titulo']}\n>>>"
             if it.get("ancora"):
                 out += f"\n\nTEXTO NATIVO do recorte {it['n']}:\n<<<\n{it['ancora']}\n>>>"
         return out
     out = prompt + f"\n\nTipo do recorte: {MODOS.get(t['modo'], 'Imagem dentro de um documento.')}"
+    if t.get("detalhe"):
+        out += (
+            "\n\nDetalhe ampliado de uma figura de página escaneada. A página inteira, com esta figura, vai em outra"
+            " leitura, e esta complementa aquela: descreva a figura (diagrama, gráfico, mapa, foto) com o que só a"
+            " ampliação deixa ler, como rótulos, valores e legendas. Não transcreva de novo a prosa nem tabela de"
+            " texto que apareçam no recorte."
+        )
+    if t.get("vista_inteira"):
+        out += (
+            "\n\nO recorte pode reunir vários painéis lado a lado (mapas de detalhe, quadros): transcreva um painel"
+            " de cada vez, da esquerda para a direita, cada um com o seu título."
+        )
+    if t.get("titulo"):
+        out += f"\n\n{TITULO.format('')}\n<<<\n{t['titulo']}\n>>>"
     if t.get("ancora"):
         out += "\n\nTEXTO NATIVO do mesmo trecho (use para grafia e números):\n<<<\n" + t["ancora"] + "\n>>>"
     if t.get("parte") and t["parte"] != "1/1":

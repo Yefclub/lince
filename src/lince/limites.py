@@ -39,6 +39,11 @@ TAREFAS_EMBUTIDAS_POR_DOCUMENTO = 200
 TAREFAS_EMBUTIDAS_POR_SESSAO = 300
 TAREFAS_POR_DOCUMENTO = 1000
 TAREFAS_POR_SESSAO = 5000
+# O detalhe ampliado de uma figura de página escaneada é complemento da página, que já vai inteira: sai de uma cota à
+# parte, para o de um documento não tomar o lugar da página de outro. Um recorte de até 1568 px tem de 0,3 a 1,5 MB:
+# 20 embutidos somam no pior caso ~40 MB em base64 aos 230 MB das tarefas; à parte, cada um vai para o disco.
+DETALHES_EMBUTIDOS_POR_SESSAO = 20
+DETALHES_POR_SESSAO = 500
 # Processos da fase 1 do PDF (paralelo.py), no máximo: um por CPU disponível até este teto. Cada processo tem o
 # documento aberto e uma página renderizada por vez (~100 a ~300 MB numa página pesada): 8 cabem em ~2,5 GB, e acima
 # disso a fase 1 de um documento passa a esperar mais o pdf_inspector de cada faixa (em série) do que as páginas.
