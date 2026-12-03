@@ -551,3 +551,32 @@ def test_painel_sem_texto_leva_a_faixa_inteira_avisada(tmp_path):
 
     assert faixa.caixa[0] <= 30 and faixa.caixa[2] >= 30 + 3 * 244
     assert "vários painéis lado a lado" in faixa.instrucao
+
+
+def test_rotulo_vertical_da_capa_sai_da_prosa_inteiro(tmp_path):
+    """O rótulo grande na vertical, na margem da capa, não fica partido no meio dos parágrafos: vai num bloco só."""
+    p = tmp_path / "capa.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 68, 560, ["Seção um"], 16, fonte="Helvetica-Bold")
+    frase = [
+        "O telescópio vai observar uma parte do espaço e do tempo nunca vista antes, na época",
+        "em que as primeiras estrelas e galáxias se formaram, há mais de treze bilhões de anos, e",
+        "foi projetado para ver essa luz infravermelha",
+        "com resolução e sensibilidade sem precedentes.",
+    ]
+    _linhas(c, 68, 535, frase, 10, 14)
+    _linhas(c, 68, 440, ["Seção dois"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 68, 415, ["O telescópio também vai estudar os planetas do sistema solar e de outras estrelas."], 10)
+    for palavra, y in (("Selo", 330), ("fatos", 470)):
+        c.saveState()
+        c.translate(560, y)
+        c.rotate(90)
+        _linhas(c, 0, 0, [palavra], 60, fonte="Helvetica-Bold")
+        c.restoreState()
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert "luz infravermelha com resolução" in md
+    assert md.rstrip().endswith("Selo fatos")
+    assert md.count("Selo") == 1 and md.count("fatos") == 1

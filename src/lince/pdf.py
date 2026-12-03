@@ -1033,6 +1033,35 @@ def _sem_marca_dagua(md, itens):
     return md, marcas
 
 
+def _rotulo_vertical(md, itens):
+    """O rótulo grande escrito na vertical, na margem da capa ("NASA facts"), sai do meio da prosa, onde o extrator o
+    pôs (um título entre dois parágrafos, uma palavra emendada no fim de um), e vai inteiro num bloco no fim da
+    página. Só sai o pedaço achado uma vez, como bloco inteiro ou no fim de um bloco."""
+    pedacos = []
+    for x in itens:
+        texto = x.text.strip()
+        if not (x.rotation and abs(abs(x.rotation) % 180 - 90) <= 5 and x.font_size >= MARCA_DAGUA_CORPO_MIN):
+            continue
+        if not 0 < len(texto) <= 40:
+            continue
+        palavra = re.escape(texto)
+        inteiro = re.compile(rf"(?m)^(?:#{{1,6}}[ \t]+)?(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")
+        no_fim = re.compile(rf"(?m)(?<=\S)[ \t]+(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")
+        for padrao in (inteiro, no_fim):
+            if len(padrao.findall(md)) == 1:
+                m = padrao.search(md)
+                antes, depois = md[: m.start()].rstrip(), md[m.end() :].lstrip()
+                # o título posto no meio de uma frase: ela volta a ser um parágrafo só
+                emenda = " " if padrao is inteiro and antes[-1:].isalnum() and depois[:1].islower() else "\n\n"
+                md = f"{antes}{emenda}{depois}" if antes and depois else antes or depois
+                # de baixo para cima no giro de 90°, de cima para baixo no de 270°
+                pedacos.append((x.y if x.rotation % 360 < 180 else -x.y, texto))
+                break
+    if not pedacos:
+        return md
+    return f"{md}\n\n{' '.join(t for _, t in sorted(pedacos))}"
+
+
 def _bordas_soltas(md, itens, H):
     """Separa do parágrafo a linha de cabeçalho ou rodapé que o extrator colou nele ("…pro rata die. Empresa · Página
     1 de 3"): a linha mais alta e a mais baixa da página, quando estão na faixa da borda, viram blocos próprios, e a
@@ -1117,6 +1146,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     if not (eh_ocr or rotacao or ocultos or campos) and all(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs):
         md = _duas_colunas(md, itens_pg, W)
     md, marcas_dagua = _sem_marca_dagua(md, itens_pg)
+    if not (eh_ocr or rotacao):
+        md = _rotulo_vertical(md, itens_pg)
     if not (eh_ocr or rotacao or campos):
         filetes_verticais = [
             bx for tipo, bx in objs if tipo == c.FPDF_PAGEOBJ_PATH and bx[2] - bx[0] <= 2.5 < bx[3] - bx[1]
