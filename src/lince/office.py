@@ -860,7 +860,7 @@ def planejar_office(path, pasta, ext=None):
             if len(re.findall(r"(?m)^#{1,6} ", md)) < 2:  # quem marca os títulos (h1, h2...) já os tem no lugar certo
                 md = _com_titulos(md, achados)
                 if corte:
-                    ilegiveis.append(f"títulos: {corte}; os seguintes ficaram como texto")
+                    ilegiveis.append(f"títulos: {corte}")
 
         _complemento(titulos_epub, "títulos", ilegiveis)
     if ext in (".docx", ".docm", ".rtf") or ext in ODF:  # o leitor do corpo não entrega a imagem do cabeçalho
@@ -1391,6 +1391,9 @@ def _texto_comparavel(texto):
 # sumário que põe na seção sem título. Noutro EPUB, "Section 2" pode ser título de verdade.
 _TITULOS_DE_ENCHIMENTO = {"Unknown Title"}
 _SECAO_SEM_NOME = re.compile(r"Section \d+")
+# parágrafos e filhos diretos percorridos na espinha para achar a letra do título: um livro de mil páginas tem perto de
+# 100 mil; acima disso, o título do documento sai do que foi visto, e o corte fica registrado
+TITULOS_EPUB_TRABALHO_MAX = 1_000_000
 TITULO_DO_DOCUMENTO = 1.5  # vezes a letra do corpo: o primeiro parágrafo desse tamanho é o título do documento
 
 
@@ -1435,32 +1438,32 @@ def _titulos_epub(path):
             # o sumário é o nav de epub:type "toc"; os outros (landmarks, page-list) não são títulos
             sumario = [e for e in navs if "toc" in (e.get("{http://www.idpf.org/2007/ops}type") or "").split()]
             for ol in sumario or navs[:1]:
-
-                def descer(lista, nivel):
-                    for li in (f for f in lista if f.tag.endswith("}li")):
-                        rotulo = next((f for f in li if f.tag.endswith("}a") or f.tag.endswith("}span")), None)
-                        if rotulo is not None:
-                            entradas.append((nivel, " ".join("".join(rotulo.itertext()).split())))
-                        for sub in (f for f in li if f.tag.endswith("}ol")):
-                            descer(sub, nivel + 1)
-
-                for lista in (f for f in ol if f.tag.endswith("}ol")):
-                    descer(lista, 1)
+                # com pilha, na ordem do sumário: o aninhamento do arquivo não tem limite
+                pilha = [(lista, 1) for lista in reversed([f for f in ol if f.tag.endswith("}ol")])]
+                while pilha:
+                    no, nivel = pilha.pop()
+                    if no.tag.endswith("}ol"):
+                        pilha += [(li, nivel) for li in reversed([f for f in no if f.tag.endswith("}li")])]
+                        continue
+                    rotulo = next((f for f in no if f.tag.endswith("}a") or f.tag.endswith("}span")), None)
+                    if rotulo is not None:
+                        entradas.append((nivel, " ".join("".join(rotulo.itertext()).split())))
+                    pilha += [(sub, nivel + 1) for sub in reversed([f for f in no if f.tag.endswith("}ol")])]
                 break
         elif (
             ncx := next((e for e in itens.values() if e.get("media-type") == "application/x-dtbncx+xml"), None)
         ) is not None:
             if (doc := xml(caminho(ncx.get("href") or ""))) is not None:
-
-                def pontos(no, nivel):
-                    for ponto in (f for f in no if f.tag.endswith("}navPoint")):
-                        texto = next((t for t in ponto.iter() if t.tag.endswith("}text")), None)
+                for mapa in (e for e in doc.iter() if e.tag.endswith("}navMap")):
+                    pilha = [(ponto, 1) for ponto in reversed([f for f in mapa if f.tag.endswith("}navPoint")])]
+                    while pilha:
+                        ponto, nivel = pilha.pop()
+                        rotulo = next((f for f in ponto if f.tag.endswith("}navLabel")), None)
+                        textos = rotulo.iter() if rotulo is not None else ()
+                        texto = next((t for t in textos if t.tag.endswith("}text")), None)
                         if texto is not None:
                             entradas.append((nivel, " ".join((texto.text or "").split())))
-                        pontos(ponto, nivel + 1)
-
-                for mapa in (e for e in doc.iter() if e.tag.endswith("}navMap")):
-                    pontos(mapa, 1)
+                        pilha += [(f, nivel + 1) for f in reversed([f for f in ponto if f.tag.endswith("}navPoint")])]
         # o tamanho da letra de cada classe, pela folha do pacote; o do corpo é o que mais texto usa
         tamanhos = {}
         for item in itens.values():
@@ -1473,12 +1476,20 @@ def _titulos_epub(path):
                             valor = next((t for t in d.value if t.type == "dimension" and t.lower_unit == "pt"), None)
                             if valor is not None and re.fullmatch(r"\.[\w-]+", seletor):
                                 tamanhos[seletor[1:]] = valor.value
-        espinha = [itens.get(e.get("idref")) for e in opf.iter() if e.tag.endswith("}itemref")]
-        primeiro, pesos = None, Counter()
-        for item in (i for i in espinha if i is not None):
-            if (doc := xml(caminho(item.get("href") or ""))) is None:
+        # cada seção uma vez: a espinha que repete o mesmo arquivo não faz reler nem reparsear
+        espinha = dict.fromkeys(
+            caminho(i.get("href") or "")
+            for e in opf.iter()
+            if e.tag.endswith("}itemref") and (i := itens.get(e.get("idref"))) is not None
+        )
+        primeiro, pesos, gasto = None, Counter(), 0
+        for nome in espinha:
+            if gasto > TITULOS_EPUB_TRABALHO_MAX or (doc := xml(nome)) is None:
                 continue
             for p in (e for e in doc.iter() if e.tag.endswith("}p")):
+                gasto += 1 + len(p)
+                if gasto > TITULOS_EPUB_TRABALHO_MAX:
+                    break
                 letras = [
                     tamanhos.get(c) for span in p.iter() for c in (span.get("class") or "").split() if tamanhos.get(c)
                 ]
@@ -1498,8 +1509,13 @@ def _titulos_epub(path):
         if texto and not (libepubgen and _SECAO_SEM_NOME.fullmatch(texto)) and texto != titulo_doc:
             achados.append((min(nivel + deslocamento, 6), texto))
     corte = None
+    if gasto > TITULOS_EPUB_TRABALHO_MAX:
+        corte = f"teto de {TITULOS_EPUB_TRABALHO_MAX} elementos conferidos; o título do livro saiu só do começo dele"
     if len(achados) > TITULOS_MAX:
-        achados, corte = achados[:TITULOS_MAX], f"teto de {TITULOS_MAX} títulos lidos"
+        achados = achados[:TITULOS_MAX]
+        corte = "; ".join(
+            filter(None, (corte, f"teto de {TITULOS_MAX} títulos lidos; os seguintes ficaram como texto"))
+        )
     return enchimento, achados, corte
 
 

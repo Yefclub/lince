@@ -137,3 +137,46 @@ def test_epub3_tira_os_titulos_do_nav_do_sumario_e_nao_dos_marcos(tmp_path):
 
     assert "# Introdução" in titulos and "# Resultados" in titulos
     assert not [t for t in titulos if "Apresentação" in t]
+
+
+def test_espinha_que_repete_a_mesma_secao_nao_multiplica_o_trabalho(tmp_path):
+    """2 KB de espinha apontando 500 vezes para a mesma seção de 20 mil parágrafos: cada seção é conferida uma vez
+    (eram 44 s, quase tudo na busca da letra do título)."""
+    import time
+
+    p = tmp_path / "repetido.epub"
+    corpo = "<p>Introdução</p>" + "<p>Parágrafo do livro.</p>" * 20_000
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/c.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            "</container>",
+        )
+        z.writestr(
+            "OPS/c.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="u">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Livro</dc:title>'
+            '<dc:identifier id="u">x</dc:identifier></metadata><manifest>'
+            '<item id="s" href="s.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+            '<spine toc="ncx">' + '<itemref idref="s"/>' * 500 + "</spine></package>",
+        )
+        z.writestr(
+            "OPS/toc.ncx",
+            '<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap>'
+            '<navPoint id="n"><navLabel><text>Introdução</text></navLabel><content src="s.xhtml"/></navPoint>'
+            "</navMap></ncx>",
+        )
+        z.writestr(
+            "OPS/s.xhtml",
+            '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>s</title></head>'
+            f"<body>{corpo}</body></html>",
+        )
+    inicio = time.perf_counter()
+
+    md = lince.ler(p).markdown
+
+    assert time.perf_counter() - inicio < 8
+    assert "# Introdução" in _titulos(md)
