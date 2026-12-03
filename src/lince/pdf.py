@@ -1306,7 +1306,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     l = min(l, min(x.x for x in cruzam))
                     r = max(r, max(x.x + x.width for x in cruzam))
             if not (eh_ocr or rotacao):
-                l, b, r, t = _faixa_da_ilustracao([l, b, r, t], itens_pg, W, H)
+                l, b, r, t = _faixa_da_ilustracao([l, b, r, t], objs, itens_pg, W, H)
             regioes.append(("imagem", [l, b, r, t]))
     registro = [(m, x.text) for m, x in ocultos]
     # Texto que o extrator descartou (ex.: modo de renderização invisível) mas a camada de texto tem:
@@ -1895,23 +1895,49 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 # Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa
 # do texto têm cada uma pelo menos um terço da altura. Uma linha de cabeçalho digital sobre um scan não divide a folha.
 FAIXA_LIVRE_MIN = 1 / 3
-FAIXA_LINHAS_MIN = 5  # linhas de texto nativo na folha: com menos, a foto é o conteúdo e vai inteira
-FAIXA_FOLGA = 6  # pontos entre o texto e o recorte da ilustração
+# O texto cobre a faixa dele numa grade de 4 colunas por oitavos da altura da folha: um gráfico ou uma foto com legenda
+# nos pixels, ao lado da prosa ou entre dois parágrafos, deixa uma célula sem texto, e a folha vai inteira.
+FAIXA_COLUNAS = 4
+FAIXA_LINHA_DA_GRADE = 1 / 8
+FAIXA_BORDA = 0.15  # margem lateral (fração da largura) que o texto pode deixar sem que sobre uma coluna sem texto
+# pontos entre o texto e a faixa (além dos 0,3 do corpo da fonte das descendentes): o recorte ainda ganha a margem de 6
+# de toda região, e o que sobra fica de folga
+FAIXA_FOLGA = 12
 
 
-def _faixa_da_ilustracao(caixa, itens, W, H):
+def _faixa_da_ilustracao(caixa, objs, itens, W, H):
     """A foto que cobre a folha inteira, com o texto nativo por cima, vai inteira para a IA, que relê a prosa. Quando
     todo o texto fica de um lado e o outro tem uma faixa de largura total sem texto, cada um com pelo menos
     FAIXA_LIVRE_MIN da altura, a ilustração é essa faixa (com os rótulos que estão nos pixels), e a prosa fica no texto
-    nativo. Na dúvida, a caixa volta como veio."""
+    nativo. Só com a prova de que a faixa do texto não tem outro conteúdo: uma foto só na página, desenhada antes de
+    todo o texto (o texto por baixo da imagem é o que ela esconde), e o texto cobrindo a faixa dele sem buraco. Na
+    dúvida, a caixa volta como veio."""
     l, b, r, t = caixa
     if (r - l) * (t - b) < 0.99 * W * H:
         return caixa
-    texto = [x for x in itens if x.width > 0 and x.height > 0 and x.text.strip() and not x.text.startswith("[Image:")]
-    if len(texto) < FAIXA_LINHAS_MIN:
+    fotos = [k for k, (tipo, _) in enumerate(objs) if tipo == c.FPDF_PAGEOBJ_IMAGE]
+    textos = [k for k, (tipo, _) in enumerate(objs) if tipo == c.FPDF_PAGEOBJ_TEXT]
+    if len(fotos) != 1 or not textos or fotos[0] > min(textos):
         return caixa
-    baixo, alto = min(x.y for x in texto), max(x.y + x.height for x in texto)
+    texto = [x for x in itens if x.width > 0 and x.height > 0 and x.text.strip() and not x.text.startswith("[Image:")]
+    if not texto:
+        return caixa
+    baixo = min(x.y - 0.3 * x.height for x in texto)
+    alto = max(x.y + x.height for x in texto)
     if alto - baixo < FAIXA_LIVRE_MIN * H:
+        return caixa
+    if min(x.x for x in texto) > FAIXA_BORDA * W or max(x.x + x.width for x in texto) < (1 - FAIXA_BORDA) * W:
+        return caixa
+    passo_x, passo_y = W / FAIXA_COLUNAS, FAIXA_LINHA_DA_GRADE * H
+    linhas = math.ceil((alto - baixo) / passo_y)
+    cheias = set()
+    for x in texto:
+        for coluna in range(max(0, int(x.x // passo_x)), min(FAIXA_COLUNAS - 1, int((x.x + x.width) // passo_x)) + 1):
+            for linha in range(
+                int(max(0, x.y - baixo) // passo_y), int(min(alto - baixo, x.y + x.height - baixo) // passo_y) + 1
+            ):
+                cheias.add((coluna, min(linha, linhas - 1)))
+    if len(cheias) < FAIXA_COLUNAS * linhas:
         return caixa
     if H - alto >= FAIXA_LIVRE_MIN * H:  # ilustração em cima
         return [0, min(alto + FAIXA_FOLGA, H), W, H]
