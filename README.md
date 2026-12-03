@@ -103,6 +103,17 @@ olhar o original só onde precisa, a estrutura do PDF traz:
   bibliografia e entrada do sumário impresso). Quem busca navega pelo índice antes de ler, como num sumário.
 - `estrutura.paginas_visuais`: as páginas em que o Markdown traz a transcrição de algo que se vê (imagem, desenho,
   tabela, fórmula, página escaneada) e o que a leitura não garante (`estimado`, `ilegivel`, `nao_lida`).
+- `estrutura.blocos` (também no Office): cada título, parágrafo, tabela, fórmula, figura e leitura da IA, na ordem do
+  texto, com o `trecho` no Markdown ([início, fim) em pontos de código), a `origem` (`nativo` ou `visao`), o `estado`
+  da leitura e, no PDF, a `pagina` e a `caixa` na convenção de `regiao` abaixo: o bloco é a citação, e a caixa, a área
+  a mostrar ou a reler. Fica com caixa `null`, nunca com a de outro texto: o texto nativo que não se localiza sem
+  ambiguidade (inclusive o que se repete em texto girado), o da camada de OCR de uma página escaneada e o da página cujo
+  texto veio da PDFium (sem a posição das linhas). Acima dos tetos de linhas e de trabalho do documento, as caixas
+  seguintes ficam `null` e `caixas_cortadas` vem `true`; no modo tarefas, se as posições das linhas fizessem o plano
+  passar do teto, elas saem dele e todas as caixas do texto nativo ficam `null`, também com `caixas_cortadas`. No
+  Office, o bloco traz o `slide` ou a `aba`. Do que vem depois do texto deles (gráficos, diagramas e notas da planilha,
+  no fim), o que nomeia a aba ou o slide ("Aba X", "Texto de forma (aba X)", "Diagrama do slide N") leva esse dono; o
+  resto não leva nenhum dos dois.
 - `lince.imagens_das_paginas(arquivo, [12, 13], lado=1568, senha=None)`: as páginas pedidas em PNG, como são exibidas,
   para mandar ao modelo junto com o Markdown na hora da pergunta. Para ampliar um detalhe diretamente do original,
   passe `regiao=(x0, y0, x1, y1)`, com coordenadas de 0 a 1 sobre a página como exibida e origem no canto superior

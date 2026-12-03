@@ -54,6 +54,9 @@ def secoes(md: str, pdf: bool = False, apresentacao: bool = False) -> dict:
             else:
                 cortadas = True
         pos += len(linha) + 1
+    for marcas in (paginas, slides):  # cada página ou slide vai até onde começa o seguinte
+        for k, atual in enumerate(marcas):
+            atual["fim"] = marcas[k + 1]["inicio"] if k + 1 < len(marcas) else len(md)
     saida = {"secoes": titulos}
     if cortadas:
         saida["secoes_cortadas"] = True

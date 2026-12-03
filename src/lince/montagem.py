@@ -28,7 +28,7 @@ _TABELA_NATIVA = "\n\n**Texto nativo de referência**\n\n"
 def _metadados(pasta, plano, corpo, moveis):
     """Tira do corpo as marcas [[tipo: …]] da IA e grava metadados.json (com o nativo do arquivo)."""
     marcas = re.findall(r"\[\[(cabeçalho|rodapé|marca d'água|controle):\s*(.*?)\]\]", corpo)
-    corpo = re.sub(r"[ \t]*\[\[(cabeçalho|rodapé|marca d'água|controle):.*?\]\][ \t]*\n?", "", corpo)
+    corpo = _sem_marcas_da_ia(plano, corpo)
     meta = dict(plano.get("meta_arquivo") or {})
     por_tipo = {}
     for tipo, txt in marcas:
@@ -42,9 +42,6 @@ def _metadados(pasta, plano, corpo, moveis):
         meta[k] = sorted(set(meta.get(k, [])) | v)
     if plano.get("texto_oculto"):
         meta["texto_oculto_removido"] = plano["texto_oculto"]
-    if anotacoes := plano.get("anotacoes_planilha"):
-        # Endereços, URLs e textos de nota são literais. Não sofrem tipografia nem viram marcas da IA.
-        corpo = corpo.rstrip() + "\n\n" + anotacoes
     alertas = alertas_injecao(corpo) + [a for o in plano.get("texto_oculto", []) for a in alertas_injecao(o["texto"])]
     alertas += [o["alerta"] for o in plano.get("texto_oculto", []) if o.get("alerta")]
     if alertas:
@@ -52,6 +49,16 @@ def _metadados(pasta, plano, corpo, moveis):
     with open(f"{pasta}/metadados.json", "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
     return corpo.strip() + "\n"
+
+
+def _sem_marcas_da_ia(plano, corpo, marca=None):
+    """O corpo sem as marcas [[tipo: …]] da IA e com as anotações da planilha no fim. `marca`: a da montagem com as
+    posições, que marca onde as anotações começam (veja `_EXTRA`)."""
+    corpo = re.sub(r"[ \t]*\[\[(cabeçalho|rodapé|marca d'água|controle):.*?\]\][ \t]*\n?", "", corpo)
+    if anotacoes := plano.get("anotacoes_planilha"):
+        # Endereços, URLs e textos de nota são literais. Não sofrem tipografia nem viram marcas da IA.
+        corpo = corpo.rstrip() + "\n\n" + (_EXTRA.format(marca) if marca else "") + anotacoes
+    return corpo
 
 
 _CERCA_ABRE = re.compile(r"(?:```|~~~)")
@@ -343,7 +350,12 @@ def _cobre_numeros(nativo, visual):
     return not (nativos - Counter(_numero_canonico(n) for n in _NUMERO.findall(visual)))
 
 
-def montar(pasta, respostas, pendentes=None):
+def montar(pasta, respostas, pendentes=None, posicoes=None):
+    """O Markdown do documento com as leituras da IA. `posicoes`, um dicionário, recebe em `leituras` cada lugar em
+    que entrou uma leitura ou a marca de pendente dela, {tarefa, inicio, fim} em pontos de código do Markdown
+    devolvido (None quando as posições não se confirmam: veja `_trechos_das_leituras`), em `extras` onde começa cada
+    extra do Office e as anotações da planilha, depois do texto dos slides e das abas, e em `bordas` as linhas de
+    cabeçalho ou rodapé corrido que saíram de cada página ({índice da página: [linhas]})."""
     plano = json.load(open(f"{pasta}/plano.json", encoding="utf-8"))
     R = _lidas(plano, respostas, lambda chave: _textos(plano, chave, respostas[chave]))
     iguais = plano.get("iguais", {})  # a mesma imagem em outro lugar: a mesma leitura
@@ -373,6 +385,62 @@ def montar(pasta, respostas, pendentes=None):
 
         return re.sub(rf"<!-- lido pela IA: (\S+) {marca} -->", troca, corpo)  # numa passada: a leitura não é varrida
 
+    bordas = {} if posicoes is not None else None
+    corpo, moveis = _corpo(plano, lido, bloco_ia, pendentes, bordas=bordas)
+    final = _metadados(pasta, plano, acabamento(leituras(corpo)), moveis)
+    if posicoes is not None:
+        # a mesma montagem com cada leitura entre marcas, numa linha só delas: tiradas as marcas, o texto tem de ser o
+        # final, caractere por caractere; aí o lugar de cada marca é o da leitura
+        lugares = []
+
+        def marcado(tid, rotulo):
+            lugares.append(tid)
+            k = len(lugares) - 1
+            return f"{_INICIO}{marca}:{k}{_FECHO}\n{bloco_ia(tid, rotulo)}\n{_FIM}{marca}:{k}{_FECHO}"
+
+        com_marcas, _ = _corpo(plano, lido, marcado, None, marca)
+        com_marcas = _sem_marcas_da_ia(plano, acabamento(leituras(com_marcas)), marca).strip() + "\n"
+        posicoes["leituras"], posicoes["extras"] = _trechos_das_leituras(com_marcas, final, marca, lugares)
+        posicoes["bordas"] = bordas
+    return final
+
+
+# as marcas das leituras na montagem com posições: caracteres de uso privado, com a marca aleatória da montagem
+_INICIO, _FIM, _FECHO = "\ue000", "\ue001", "\ue002"
+# no Office, a linha antes de cada gráfico, diagrama ou aviso (`extras`) e das anotações da planilha, que vêm depois do
+# texto dos slides e das abas: o que vem depois dela é do slide ou da aba que o próprio extra diz, ou de nenhum
+_EXTRA = _INICIO + "{}:extra" + _FECHO + "\n"
+
+
+def _trechos_das_leituras(com_marcas, final, marca, lugares) -> tuple[list[dict] | None, list[int] | None]:
+    """Tira as marcas (com a quebra de linha que veio com cada uma) e devolve onde cada leitura ficou e onde começa
+    cada extra do Office (`_EXTRA`, na ordem). Se o texto sem as marcas não é o final (alguma etapa tratou a linha da
+    marca como texto), nenhuma posição vale: (None, None)."""
+    padrao = re.compile(
+        rf"{_INICIO}{marca}:(\d+){_FECHO}\n|\n{_FIM}{marca}:(\d+){_FECHO}|{re.escape(_EXTRA.format(marca))}"
+    )
+    partes, inicio, removido, abertos, saida, extras = [], 0, 0, {}, [], []
+    for m in padrao.finditer(com_marcas):
+        partes.append(com_marcas[inicio : m.start()])
+        pos = m.start() - removido
+        removido += m.end() - m.start()
+        inicio = m.end()
+        if m.group(1) is None and m.group(2) is None:
+            extras.append(pos)
+        elif m.group(1) is not None:
+            abertos[int(m.group(1))] = pos
+        elif (k := int(m.group(2))) in abertos:
+            saida.append({"tarefa": lugares[k], "inicio": abertos.pop(k), "fim": pos})
+    partes.append(com_marcas[inicio:])
+    if "".join(partes) != final or abertos or len(saida) != len(lugares):
+        return None, None
+    return sorted(saida, key=lambda t: t["inicio"]), extras
+
+
+def _corpo(plano, lido, bloco_ia, pendentes, marca=None, bordas=None):
+    """O corpo do documento, com as leituras ainda nas âncoras provisórias de `bloco_ia`, e o cabeçalho corrido que
+    saiu. `marca`: a da montagem com as posições, cujas linhas o corte do cabeçalho não vê; `bordas` recebe as linhas
+    que saíram de cada página."""
     partes = []
     if plano["tipo"] == "office":
         # só a marca que o Lince pôs (id de tarefa do plano) vira leitura; o texto do documento que imita uma fica
@@ -383,11 +451,10 @@ def montar(pasta, respostas, pendentes=None):
             plano["md"],
         )
         partes.append(md)
-        partes.extend(plano["extras"])
-        corpo = leituras("\n\n".join(partes))
+        partes.extend(_EXTRA.format(marca) + x if marca is not None else x for x in plano["extras"])
         # sem páginas não há cabeçalho corrido no corpo: o do Word vem das partes header/footer (metadados) e o leitor
         # do corpo não entrega os placeholders de rodapé, número e data do slide; a repetição no corpo é conteúdo
-        return _metadados(pasta, plano, acabamento(corpo), set())
+        return "\n\n".join(partes), set()
     paginas = []  # por página: o texto já pronto (escaneada) ou (cabeçalho, blocos nativos, inserções da IA)
     for p in plano["paginas"]:
         cab = f"<!-- página {p['i'] + 1} · {p['rota']} -->"
@@ -490,7 +557,12 @@ def montar(pasta, respostas, pendentes=None):
                     break
             inserir.setdefault(alvo, []).append(bloco_ia(r["tarefa"], "figura"))
         paginas.append((cab, limpos, inserir))
-    moveis = _sem_cabecalho_corrido([(k, pg[1]) for k, pg in enumerate(paginas) if not isinstance(pg, str)])
+    saidas = {} if bordas is not None else None
+    moveis = _sem_cabecalho_corrido(
+        [(k, pg[1]) for k, pg in enumerate(paginas) if not isinstance(pg, str)], f"{marca}:" if marca else None, saidas
+    )
+    if bordas is not None:
+        bordas.update((plano["paginas"][k]["i"], linhas) for k, linhas in saidas.items())
     partes = []
     for pg, pagina in zip(paginas, plano["paginas"], strict=True):
         if isinstance(pg, str):
@@ -510,7 +582,7 @@ def montar(pasta, respostas, pendentes=None):
         if campos := pagina.get("campos"):
             saida.append(campos)
         partes.append("\n\n".join(saida))
-    return _metadados(pasta, plano, acabamento(leituras("\n\n".join(partes))), moveis)
+    return "\n\n".join(partes), moveis
 
 
 CABECALHO_MAX = 80  # linha de cabeçalho/rodapé corrido é curta; parágrafo que o leitor juntou numa linha, não
@@ -543,7 +615,7 @@ def _numero(token) -> int | None:
     return valor if valor and not t and len(token) <= 8 else None
 
 
-def _sem_cabecalho_corrido(nativas) -> set[str]:
+def _sem_cabecalho_corrido(nativas, ignorar=None, saidas=None) -> set[str]:
     """Tira das páginas nativas (índice, blocos) o cabeçalho/rodapé corrido e devolve o que saiu, para os metadados.
     Só sai a linha curta, na borda da página, igual em quase todas as páginas, em que só o número da própria página
     varia, rotulado como página ("Página 3 de 12", "Relatório anual — fls. 3") ou sozinho ("3 de 12"), com um
@@ -563,7 +635,7 @@ def _sem_cabecalho_corrido(nativas) -> set[str]:
             for k, b in enumerate(blocos)
             if "<!-- lido pela IA" not in b
             for j, ln in enumerate(b.split("\n"))
-            if ln.strip()
+            if ln.strip() and not (ignorar and ignorar in ln)  # a linha da marca de posição de uma leitura
         ]
 
     def chaves(ln, pagina):
@@ -683,6 +755,9 @@ def _sem_cabecalho_corrido(nativas) -> set[str]:
         for k in sorted({k for (pi, k, _) in tirar if pi == i}):
             partes = blocos[k].split("\n")
             blocos[k] = "\n".join(ln for j, ln in enumerate(partes) if (i, k, j) not in tirar)
+    if saidas is not None:  # as linhas que saíram de cada página, na ordem delas, para a estrutura
+        for i, k, j in sorted(tirar):
+            saidas.setdefault(i, []).append(tirar[(i, k, j)][0].strip())
     return {c for _, c in tirar.values()}
 
 

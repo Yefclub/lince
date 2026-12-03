@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lince",
-    "version": "1.19.1",
+    "version": "1.20.0",
     "summary": "Leitor único de documentos para bases de conhecimento e IA.",
     "description": "Cada envio (um documento ou um lote) cria uma **sessão**. Quem chama marca a sessão com uma `referencia` própria (o id do usuário ou do processo no sistema de origem) e recupera os resultados pela sessão ou pela referência.\n\nO documento não é guardado: o arquivo é apagado assim que lido. Só se o servidor tiver cache ligado, a transcrição que a IA fez de cada recorte ou página fica no Redis por alguns dias, separada por token, para não ser paga de novo. O resultado fica guardado (em disco, fora da memória do serviço) só até ser **entregue**: a primeira resposta que traz a sessão `concluida` (o `POST` com `Prefer: wait` ou um `GET`) é a entrega. Depois dela, a sessão fica 60 s para o cliente repetir o pedido se a resposta se perdeu, e então some; `DELETE` confirma o recebimento e apaga na hora. Resultado não buscado é descartado 15 min depois de concluída. `expira_em` sempre diz até quando a sessão existe. Cada token pode ter até 1 GiB de resultado esperando entrega (ou o teto que o serviço configurou para ele); o resultado entregue deixa de contar na hora. Acima disso, novos envios recebem 429, com `Retry-After` e o uso no corpo, até o token buscar o que é dele.\n\nO modelo de visão é de quem chama, informado em cada envio (`X-IA-URL`, `X-IA-Modelo`, `X-IA-Chave`); a chave não é guardada nem registrada.\n\nErros seguem a RFC 9457 (`application/problem+json`). Toda resposta traz `X-Request-Id`.\n\n**Documento como código.** Com `codigo=sim`, cada documento de formato editável (PPTX, DOCX, XLSX) traz também `resultado.codigo`: a estrutura do documento com ids estáveis tirados do próprio arquivo (slide, forma, parágrafo, célula, série de gráfico). Com esses ids, `POST /v1/edicoes` aplica operações nomeadas e devolve o arquivo novo, alterando só as partes tocadas; o resto do pacote sai idêntico em bytes.\n\n**Arquivo com senha.** PDF com senha de abertura, Office (OOXML e os binários `.doc`, `.xls`, `.ppt`) e ODF protegidos por senha são reconhecidos antes de qualquer leitura: sem o campo `senha`, o envio é recusado com 422 `arquivo-protegido` (com o `formato` e o `arquivo` no corpo), sem ler nada nem chamar IA. Com `senha`, o arquivo é decifrado numa cópia temporária, só para a leitura, apagada com o documento; a senha errada dá 422 `senha-incorreta`, e senhas erradas demais dão 429 `tentativas-de-senha`. A senha não é guardada nem registrada, e as leituras do documento protegido não entram no cache. O PDF que só tem senha de permissões abre sem ela e é lido como os outros.\n\n**Antivírus.** Se o serviço estiver configurado com ClamAV, todo arquivo é varrido antes de ser lido ou editado: arquivo infectado recusa o envio inteiro ou a edição (422 `arquivo-infectado`) e antivírus fora do ar recusa com 503 `antivirus-indisponivel` (nunca lê sem varrer).",
     "license": {
@@ -1175,7 +1175,7 @@
             "description": "Por que `codigo` é nulo."
           },
           "estrutura": {
-            "description": "Para navegar e indexar. `paginas` (PDF), `slides` (apresentações) e `abas` (planilhas, na ordem, com as ocultas marcadas) vêm do próprio arquivo, não do Markdown. `secoes` são os títulos do Markdown (fora de bloco de código) com o nível e a posição; `inicio_das_paginas` (só PDF) diz onde cada página começa no Markdown. Posições (`inicio`) são em pontos de código Unicode, não em unidades UTF-16: em JavaScript, conte por `Array.from(markdown)`. Acima de 2000 títulos, a lista para e `secoes_cortadas` vem `true`. `nomes_definidos` (`.xlsx` e `.xlsm`) são os intervalos com nome do usuário, sem os reservados do Excel nem os ocultos; acima de 32, a lista para e `nomes_definidos_cortados` vem `true`. `perfil_tabular` (planilhas e CSV) traz, por tabela, o que a IA precisa para decidir como consultar os dados sem ler tudo: o cabeçalho, cada coluna com o tipo dominante (`numero`, `data`, `booleano`, `texto` ou `vazio`), até 5 linhas de amostra e `linhas_extraidas` (linhas com dado que estão no Markdown). Montado das mesmas linhas da tabela do texto: nunca diz mais do que ele tem. `extracao_cortada` marca a aba que um teto cortou no texto; `colunas_cortadas`, a que tem mais de 64 colunas. Os tipos saem das primeiras 5.000 linhas com dado (`linhas_observadas`); o valor do cabeçalho e da amostra vai até 120 caracteres. Nas apresentações, cada slide começa com `<!-- slide N -->` no Markdown, e `inicio_dos_slides` diz onde. `imagens` lista cada leitura visual na ordem do documento, com a posição (página e caixa no PDF; slide e lugar no Office e no HTML), a tarefa que a leu (`lida_por`) e se ela foi lida. `indice` (só PDF) é o mapa para navegar antes de ler: cada seção com `pagina` (onde começa) e `pagina_fim` (a última página que ela pode ocupar, contando a que divide com a seção seguinte), tirado dos marcadores do PDF (`fonte: sumario`) ou, sem eles, dos títulos do Markdown sem o que não é seção (cabeçalho corrido, frase longa, bibliografia, entrada do sumário impresso; `fonte: titulos`); `inicio` é a posição do título no Markdown, quando achado; `cortado` marca o índice que parou num teto. `paginas_visuais` (só PDF) lista as páginas em que o Markdown traz a transcrição de algo que se vê (`conteudo`: `imagem`, `desenho`, `tabela`, `formula` ou a página inteira `escaneada`, `texto_corrompido` ou `matematica`) e o que a leitura não garante (`alertas`: `estimado`, valor lido com ≈; `ilegivel`; `nao_lida`) e as conferências adicionais (`conferencias`: `expoente_divergente`, notação incompatível com a camada nativa; `condicao_visual`, legenda de projeções sem vínculo explícito com os valores): é onde vale ler a imagem da página na hora da pergunta.",
+            "description": "Para navegar e indexar. `paginas` (PDF), `slides` (apresentações) e `abas` (planilhas, na ordem, com as ocultas marcadas) vêm do próprio arquivo, não do Markdown. `secoes` são os títulos do Markdown (fora de bloco de código) com o nível e a posição; `inicio_das_paginas` (só PDF) diz onde cada página começa e termina no Markdown (`inicio` e `fim`). Posições (`inicio`) são em pontos de código Unicode, não em unidades UTF-16: em JavaScript, conte por `Array.from(markdown)`. Acima de 2000 títulos, a lista para e `secoes_cortadas` vem `true`. `nomes_definidos` (`.xlsx` e `.xlsm`) são os intervalos com nome do usuário, sem os reservados do Excel nem os ocultos; acima de 32, a lista para e `nomes_definidos_cortados` vem `true`. `perfil_tabular` (planilhas e CSV) traz, por tabela, o que a IA precisa para decidir como consultar os dados sem ler tudo: o cabeçalho, cada coluna com o tipo dominante (`numero`, `data`, `booleano`, `texto` ou `vazio`), até 5 linhas de amostra e `linhas_extraidas` (linhas com dado que estão no Markdown). Montado das mesmas linhas da tabela do texto: nunca diz mais do que ele tem. `extracao_cortada` marca a aba que um teto cortou no texto; `colunas_cortadas`, a que tem mais de 64 colunas. Os tipos saem das primeiras 5.000 linhas com dado (`linhas_observadas`); o valor do cabeçalho e da amostra vai até 120 caracteres. Nas apresentações, cada slide começa com `<!-- slide N -->` no Markdown, e `inicio_dos_slides` diz onde cada um começa e termina. `imagens` lista cada leitura visual na ordem do documento, com a posição (página e caixa no PDF; slide e lugar no Office e no HTML), a tarefa que a leu (`lida_por`) e se ela foi lida. `indice` (só PDF) é o mapa para navegar antes de ler: cada seção com `pagina` (onde começa) e `pagina_fim` (a última página que ela pode ocupar, contando a que divide com a seção seguinte), tirado dos marcadores do PDF (`fonte: sumario`) ou, sem eles, dos títulos do Markdown sem o que não é seção (cabeçalho corrido, frase longa, bibliografia, entrada do sumário impresso; `fonte: titulos`); `inicio` é a posição do título no Markdown, quando achado; `cortado` marca o índice que parou num teto. `paginas_visuais` (só PDF) lista as páginas em que o Markdown traz a transcrição de algo que se vê (`conteudo`: `imagem`, `desenho`, `tabela`, `formula` ou a página inteira `escaneada`, `texto_corrompido` ou `matematica`) e o que a leitura não garante (`alertas`: `estimado`, valor lido com ≈; `ilegivel`; `nao_lida`) e as conferências adicionais (`conferencias`: `expoente_divergente`, notação incompatível com a camada nativa; `condicao_visual`, legenda de projeções sem vínculo explícito com os valores): é onde vale ler a imagem da página na hora da pergunta. `blocos` (PDF e Office) é o documento em pedaços, na ordem do Markdown, com o trecho de cada um e, no PDF, a página e a caixa: veja a descrição do campo.",
             "type": "object",
             "required": [
               "secoes"
@@ -1246,6 +1246,11 @@
                     "inicio": {
                       "type": "integer",
                       "minimum": 0
+                    },
+                    "fim": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Onde a página (ou o slide) termina: o início da seguinte, ou o fim do Markdown na última."
                     }
                   }
                 }
@@ -1370,6 +1375,11 @@
                     "inicio": {
                       "type": "integer",
                       "minimum": 0
+                    },
+                    "fim": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Onde a página (ou o slide) termina: o início da seguinte, ou o fim do Markdown na última."
                     }
                   }
                 }
@@ -1523,6 +1533,101 @@
                     }
                   }
                 }
+              },
+              "blocos": {
+                "type": "array",
+                "maxItems": 50000,
+                "description": "PDF e Office: cada título, parágrafo, tabela, fórmula, figura e leitura da IA, na ordem do Markdown. `trecho` é [início, fim) em pontos de código do Markdown (null no cabeçalho e no rodapé corridos do PDF, que saem do texto para os metadados). `caixa` (só PDF) é [x0, y0, x1, y1] de 0 a 1, com a origem em cima à esquerda da página como ela é exibida, a mesma convenção de `regiao` em `imagens_das_paginas` da biblioteca: a das leituras da IA é a do recorte; a do texto nativo vem das linhas posicionadas pelo extrator, e o bloco que elas não formam por inteiro, sem ambiguidade (texto que se repete, inclusive girado), fica com `caixa` null, nunca com uma caixa errada; também fica null o texto da camada de OCR e o da página cujo texto veio da PDFium, sem a posição das linhas. Acima dos tetos de linhas e de trabalho do documento, as caixas seguintes ficam null e `caixas_cortadas` vem `true`; no modo tarefas, quando as posições das linhas fariam o plano passar do teto, elas saem dele e todas as caixas do texto nativo ficam null, também com `caixas_cortadas`. `origem` diz se o texto é do arquivo (`nativo`) ou da IA (`visao`); `estado` é `lida` no nativo e, na leitura da IA, `lida`, `estimado` (valor com ≈ fora de fórmula), `ilegivel` ou `nao_lida` (sem resposta: no Markdown, a marca de pendente). `tarefa` liga a leitura a `imagens` e às pendências. No Office, do que vem depois do texto dos slides e das abas (gráficos e diagramas listados no fim, notas da planilha), o que nomeia a aba ou o slide (\"Aba X\", \"Texto de forma (aba X)\", \"Diagrama do slide N\") leva esse dono; o resto não leva `slide` nem `aba`. Quando a posição das leituras não se confirma na montagem, ou a lista não se monta, ela não vem; acima de 50.000 blocos ela para e `blocos_cortados` vem `true`.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "tipo",
+                    "trecho",
+                    "origem",
+                    "estado",
+                    "ordem"
+                  ],
+                  "properties": {
+                    "tipo": {
+                      "type": "string",
+                      "enum": [
+                        "titulo",
+                        "texto",
+                        "tabela",
+                        "figura",
+                        "formula",
+                        "imagem",
+                        "pagina"
+                      ]
+                    },
+                    "ordem": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "trecho": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    "origem": {
+                      "type": "string",
+                      "enum": [
+                        "nativo",
+                        "visao"
+                      ]
+                    },
+                    "estado": {
+                      "type": "string",
+                      "enum": [
+                        "lida",
+                        "estimado",
+                        "ilegivel",
+                        "nao_lida"
+                      ]
+                    },
+                    "pagina": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "caixa": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                      },
+                      "minItems": 4,
+                      "maxItems": 4
+                    },
+                    "slide": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "aba": {
+                      "type": "string"
+                    },
+                    "tarefa": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "blocos_cortados": {
+                "type": "boolean"
+              },
+              "caixas_cortadas": {
+                "type": "boolean",
+                "description": "Só PDF: um teto (linhas com posição no documento, trabalho da busca ou tamanho do plano do modo tarefas) deixou caixas do texto nativo null em `blocos`."
               }
             }
           }

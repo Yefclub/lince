@@ -26,6 +26,7 @@ import pypdfium2.raw as c  # noqa: F401
 from . import paralelo
 from ._prazo import LIMITE, prazo_restante
 from ._trava import PDFIUM
+from .blocos import linhas_com_posicao, teto_do_documento
 from .conferencia_visual import potencias
 from .limites import escala
 from .pdf_colunas import confundidas as colunas_confundidas
@@ -197,6 +198,7 @@ def planejar_pdf(path, pasta):
             )
         else:
             paginas, tarefas, cache, seguranca, pendentes = [], [], {}, [], []
+            guardadas = [0]  # linhas com posição já no plano (teto do documento)
             so_texto, nao_lidas = [], []  # [início, fim, motivo]: páginas só com o texto e páginas não lidas
             parada = None  # a primeira página que a PDFium não abre
             for a in range(0, lidas, FAIXA):
@@ -246,6 +248,7 @@ def planejar_pdf(path, pasta):
                         etapas["regioes"] += time.monotonic() - t
                         if motivo:
                             _marcar(so_texto, i, i + 1, motivo)
+                        teto_do_documento(info, guardadas)
                         paginas.append(info)
                     k += 1
                     ultima = k == len(fila) and (parada is not None or faixa[-1] + 1 == lidas)
@@ -358,6 +361,7 @@ def _distribuir(distribuidor, path, pasta, total, lidas, inicio, etapas):
     dono, limite, leitura = object(), LIMITE.get(), os.urandom(8).hex()
     paginas, tarefas, cache, seguranca, pendentes, so_texto, nao_lidas = [], [], {}, [], [], [], []
     parada, faixas, seguinte, despachadas = None, deque(), 0, []
+    guardadas = [0]  # linhas com posição já no plano (teto do documento)
 
     def adiantar():
         """O pdf_inspector das próximas faixas, até uma por processo à frente: ele é a parte em série de cada faixa."""
@@ -417,7 +421,7 @@ def _distribuir(distribuidor, path, pasta, total, lidas, inicio, etapas):
                 if r.get("parada"):  # a página não abre: a leitura para nela
                     parada = r["i"]
                     break
-                _juntar(r, pasta, paginas, tarefas, cache, seguranca, pendentes, so_texto)
+                _juntar(r, pasta, paginas, tarefas, cache, seguranca, pendentes, so_texto, guardadas)
             if parada is not None:
                 _marcar(nao_lidas, parada, total, f"a página {parada + 1} não abre")
                 break
@@ -432,10 +436,11 @@ def _distribuir(distribuidor, path, pasta, total, lidas, inicio, etapas):
     return paginas, tarefas, seguranca, pendentes, so_texto, nao_lidas
 
 
-def _juntar(r, pasta, paginas, tarefas, cache, seguranca, pendentes, so_texto):
+def _juntar(r, pasta, paginas, tarefas, cache, seguranca, pendentes, so_texto, guardadas):
     """A página `r` (de `_pagina_no_processo`) no plano. A imagem que já saiu numa página anterior (o mesmo recorte,
     pelo hash) vira repetida dela, e o arquivo dela sai: na leitura em série, ela nem seria gravada."""
     i, info = r["i"], r["info"]
+    teto_do_documento(info, guardadas)
     paginas.append(info)
     if motivo := r.get("motivo"):
         _marcar(so_texto, i, i + 1, motivo)
@@ -1225,6 +1230,11 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     avisos = []  # o que um teto deixou como o extrator entregou: vira pendência da página
     if not eh_ocr:
         md, itens_pg = _sem_texto_dobrado(md, itens_pg, avisos)
+    # onde está cada linha do texto nativo, para a caixa dos blocos (estrutura.blocos); a camada de OCR e o texto que
+    # veio da PDFium não têm a posição das linhas do texto que ficou no Markdown
+    posicionadas, sem_posicao = [], ""
+    if not eh_ocr and origem_texto == "pdf-inspector":
+        posicionadas, sem_posicao = linhas_com_posicao(itens_pg)
     campos, campos_visuais, erro_campos, posicoes_campos = col["formulario"]
     if campos and not rotacao:
         campos = com_rotulos(campos, posicoes_campos, itens_pg, W)
@@ -1519,6 +1529,10 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         "tabelas": [tb["md"] for tb in tabelas],
         "formulas": originais_formula,
         "regioes": [],
+        "tamanho": [W, H],
+        **({"rotacao": rotacao} if rotacao else {}),
+        **({"linhas": posicionadas} if posicionadas else {}),
+        **({"fora": sem_posicao} if posicionadas and sem_posicao else {}),
     }
     if rota == "pagina" and not registro and col.get("texto_visivel"):
         if referencias := potencias(col["texto"], camada_pdf=True):
