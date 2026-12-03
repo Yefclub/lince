@@ -1576,6 +1576,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 titulo = (
                     _titulo_acima(itens, cx, [o for _, o in regioes if o is not cx], H) if tipo == "desenho" else ""
                 )
+                # o título da seção, a qualquer distância: desempata a âncora quando parágrafos terminam igual
+                secao = _titulo_acima(itens, cx, [], H, secao=True)
                 tarefas.append(
                     {
                         "id": tid,
@@ -1591,6 +1593,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "tarefa": tid,
                         "depois_de": linha_acima,
                         **({"linha_antes": anterior[-ANCORA_MAX:]} if anterior else {}),
+                        **({"secao": secao} if secao else {}),
                         "texto_dentro": ancora,
                         **({"desenho": True} if tipo == "desenho" else {}),
                         **(
@@ -1634,10 +1637,11 @@ TITULO_DISTANCIA = 120  # pt acima do desenho em que o título da seção ainda 
 TITULO_TAMANHO = 1.15  # fonte maior que a do corpo por este fator faz a linha ser título
 
 
-def _titulo_acima(itens, caixa, outras, H):
+def _titulo_acima(itens, caixa, outras, H, secao=False):
     """O título da seção logo acima de um desenho, na coluna dele: o recorte não leva a prosa entre os dois, e sem o
     título o modelo não sabe de que é o gráfico. Para em outra figura no caminho, que tem o próprio título; o
-    cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título."""
+    cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título. `secao`: o título da
+    seção a qualquer distância e onde quer que comece, só para desempatar o lugar da figura no texto."""
     l, _, r, t = caixa
     if not itens:
         return ""
@@ -1653,7 +1657,7 @@ def _titulo_acima(itens, caixa, outras, H):
         (x for x in itens if x.y >= t and x.x < r and x.x + x.width > l and x.text.strip()), key=lambda x: x.y
     )
     for x in linhas:
-        if x.y - t > TITULO_DISTANCIA or x.y + x.height > (1 - BORDA) * H:
+        if (x.y - t > TITULO_DISTANCIA and not secao) or x.y + x.height > (1 - BORDA) * H:
             return ""
         if any(o[0] < r and o[2] > l and t <= o[1] and o[3] <= x.y for o in outras):
             return ""
@@ -1662,7 +1666,7 @@ def _titulo_acima(itens, caixa, outras, H):
         mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
         texto = " ".join(y.text.strip() for y in mesma)
         if (
-            not l - 20 <= mesma[0].x <= (l + r) / 2
+            not (secao or l - 20 <= mesma[0].x <= (l + r) / 2)
             or sum(ch.isalpha() for ch in texto) < len(texto.replace(" ", "")) / 2
         ):
             return ""

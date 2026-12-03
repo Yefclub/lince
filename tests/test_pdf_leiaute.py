@@ -480,3 +480,20 @@ def test_titulo_da_secao_vai_no_lote_com_o_numero_do_recorte(tmp_path):
 
     assert "TÍTULO DA SEÇÃO acima do recorte 2, fora da imagem" in texto and "<<<\nTaxa de juros\n>>>" in texto
     assert texto.count("TÍTULO DA SEÇÃO") == 1
+
+
+def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
+    """Três seções com o mesmo parágrafo, palavra por palavra: a figura da segunda fica na segunda."""
+    p = tmp_path / "iguais.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Ocupação", 740), ("Desocupação", 560), ("Rendimento", 180))):
+        _linhas(c, 72, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 72, topo - 20, igual, 10, 13)
+        if k == 1:
+            _grafico(c, 150, topo - 330, "Taxa trimestral", quadro_interno=False)
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("Desocupação") < md.index("[figura") < md.index("Rendimento")
