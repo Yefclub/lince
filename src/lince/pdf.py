@@ -14,7 +14,7 @@ import re  # noqa: F401
 import threading
 import time
 import zipfile  # noqa: F401
-from collections import OrderedDict, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from types import SimpleNamespace
@@ -1052,6 +1052,43 @@ def _sem_marca_dagua(md, itens):
     return md, marcas
 
 
+DOBRADO_X = 0.3  # deslocamento, em fração do corpo da letra, da segunda cópia do mesmo rótulo (sombra, negrito falso)
+DOBRADO_Y = 0.15
+
+
+def _sem_texto_dobrado(md, itens):
+    """O rótulo desenhado duas vezes quase no mesmo lugar (a sombra ou o negrito falso de um gráfico exportado) sai
+    uma vez só: o extrator emenda as duas cópias ("1.251.25", "dieselmonthly retail diesel"), e o número emendado
+    vai errado para o texto e para a leitura do gráfico. Só junta no texto as cópias que os itens provam, uma
+    emenda por cópia."""
+    por_texto = defaultdict(list)
+    for x in itens:
+        if (texto := x.text.strip()) and not x.text.startswith("[Image:"):
+            por_texto[texto].append(x)
+    copias, dobras = set(), Counter()
+    for texto, grupo in por_texto.items():
+        for k, a in enumerate(grupo):
+            if id(a) in copias:
+                continue
+            for b in grupo[k + 1 :]:
+                tamanho = max(a.font_size, b.font_size, 1)
+                if (
+                    id(b) not in copias
+                    and abs(a.x - b.x) <= DOBRADO_X * tamanho
+                    and abs(a.y - b.y) <= DOBRADO_Y * tamanho
+                ):
+                    copias.add(id(b))
+                    dobras[texto] += 1
+    if not copias:
+        return md, itens
+    for texto, n in dobras.items():
+        t = re.escape(texto)
+        # a dupla começa ou termina numa fronteira; do outro lado, o extrator pode ter emendado o vizinho
+        padrao = rf"(?<![^\s*]){t} ?{t}(?![^\s*])" if len(texto) < 2 else rf"(?<![^\s*]){t} ?{t}|{t} ?{t}(?![^\s*])"
+        md = re.sub(padrao, lambda m, texto=texto: texto, md, count=n)
+    return md, [x for x in itens if id(x) not in copias]
+
+
 def _rotulo_vertical(md, itens):
     """O rótulo grande escrito na vertical, na margem da capa ("NASA facts"), sai do meio da prosa, onde o extrator o
     pôs (um título entre dois parágrafos, uma palavra emendada no fim de um), e vai inteiro num bloco no fim da
@@ -1157,6 +1194,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     origem_texto = "pdf-inspector"
     if eh_ocr and len(alt.strip()) > 200 and lixo(alt) < 0.02:
         md, origem_texto = alt, "pdfium"  # p.ex. a p.4 do manual da Falcon
+    if not eh_ocr:
+        md, itens_pg = _sem_texto_dobrado(md, itens_pg)
     campos, campos_visuais, erro_campos, posicoes_campos = col["formulario"]
     if campos and not rotacao:
         campos = com_rotulos(campos, posicoes_campos, itens_pg, W)

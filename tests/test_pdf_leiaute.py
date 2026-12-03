@@ -580,3 +580,52 @@ def test_rotulo_vertical_da_capa_sai_da_prosa_inteiro(tmp_path):
     assert "luz infravermelha com resolução" in md
     assert md.rstrip().endswith("Selo fatos")
     assert md.count("Selo") == 1 and md.count("fatos") == 1
+
+
+def test_sombreado_da_previsao_vai_na_leitura_da_tabela(tmp_path):
+    """Na página, o sombreado das colunas de previsão dentro de uma tabela que vai para a leitura visual não vira uma
+    segunda tarefa: a da tabela já o mostra."""
+    p = tmp_path / "previsao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    for k in range(4, 7):  # uma faixa por coluna de previsão, com o fio entre elas
+        c.setFillColorRGB(0.85, 0.85, 0.85)
+        c.rect(178 + 55 * k, 468, 54, 258, stroke=0, fill=1)
+        c.setStrokeColorRGB(0.5, 0.5, 0.5)
+        c.line(178 + 55 * k, 468, 178 + 55 * k, 726)
+    c.setFillColorRGB(0, 0, 0)
+    _linhas(c, 40, 715, ["Produto"], fonte="Helvetica-Bold")
+    for k in range(7):
+        _linhas(c, 200 + 55 * k, 715, [str(2019 + k)], fonte="Helvetica-Bold")
+    c.setFont("Helvetica", 9)
+    for n in range(12):
+        c.drawString(40, 695 - 20 * n, f"Combustível {n + 1}")
+        for k in range(7):
+            if (n + k) % 3:  # células vazias: a tabela vai para a leitura visual
+                c.drawRightString(230 + 55 * k, 695 - 20 * n, f"{(n + 1) * (k + 3) * 1.25:.2f}")
+    c.save()
+
+    assert [t.tipo for t in Leitor().preparar(p).tarefas] == ["tabela"]
+
+
+def test_rotulo_desenhado_duas_vezes_sai_uma_vez(tmp_path):
+    """O gráfico exportado com sombra desenha cada rótulo duas vezes, quase no mesmo lugar: o texto e a leitura do
+    gráfico recebem um rótulo só ("1.25", não "1.251.25"); a palavra repetida de propósito na prosa fica."""
+    p = tmp_path / "sombra.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 740, ["O preço subiu muito muito acima da previsão do trimestre anterior."], 10)
+    c.rect(150, 450, 300, 200)
+    c.lines([(150 + 20 * k, 480 + 9 * ((k * 5) % 7), 170 + 20 * k, 480 + 9 * (((k + 1) * 5) % 7)) for k in range(14)])
+    for dx, dy in ((0, 0), (0.4, -0.2)):
+        for k, valor in enumerate(("1.00", "1.25", "1.50", "1.75")):
+            _linhas(c, 125 + dx, 460 + 50 * k + dy, [valor], 7)
+        _linhas(c, 200 + dx, 630 + dy, ["preço médio do diesel"], 7)
+    c.save()
+
+    plano = Leitor().preparar(p)
+    md = Leitor().concluir(plano, {}).markdown
+    (grafico,) = [t for t in plano.tarefas if t.tipo == "desenho"]
+
+    assert "1.251.25" not in md and md.count("1.25") == 1
+    assert md.count("preço médio do diesel") == 1
+    assert "muito muito" in md
+    assert "1.251.25" not in grafico.instrucao and "1.25 1.25" not in grafico.instrucao
