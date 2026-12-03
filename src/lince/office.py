@@ -962,6 +962,9 @@ def planejar_office(path, pasta, ext=None):
             if corte:
                 ilegiveis.append(f"gráficos: {corte}")
             visiveis = [g for g in graficos if not g["oculto"]]  # o de aba oculta fica fora do corpo, como ela
+            for g in (g for g in visiveis if g.get("series_alem")):
+                teto = legados._SERIES_XLS_MAX
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: mais de {teto} séries; o resto ficou de fora")
             series = _series_xls(path, visiveis, saldo_graficos, ilegiveis)
             for g, dados in zip(visiveis, series, strict=True):
                 if dados:  # os dados que o gráfico desenha, pelas referências das séries, como no .xlsx

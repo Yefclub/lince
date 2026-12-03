@@ -249,3 +249,19 @@ def test_livro_que_o_xlrd_nao_abre_fica_com_o_texto_das_series(monkeypatch):
 
     assert office._series_xls(str(REAIS / "lince_grafico.xls"), [grafico], [1000], ilegiveis) == [[]]
     assert ilegiveis == ["gráficos: valores não lidos (XLRDError)"]
+
+
+def test_series_alem_do_teto_nao_sobrescrevem_a_ultima_guardada():
+    """Acima de 64 séries, as referências das seguintes não caem na 64ª: ela fica com as dela, e o gráfico sai
+    marcado com o corte."""
+    from lince.legados import _PTG_REF3D
+
+    def brai(linha):
+        rgce = bytes([min(_PTG_REF3D)]) + struct.pack("<HHH", 0, linha, 1)
+        return _reg(0x1051, bytes([1, 2]) + b"\0" * 4 + struct.pack("<H", len(rgce)) + rgce)
+
+    series = b"".join(SERIES + BEGIN + _texto(f"S{k}") + brai(k) + END for k in range(70))
+    [g], corte = _ler(BAR + series)
+
+    assert len(g["dados"]) == 64 and g["dados"][-1][1][1] == 63
+    assert g["series"][-1] == "S63" and g["series_alem"] and corte is None

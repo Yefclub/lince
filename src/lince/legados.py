@@ -368,14 +368,24 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
             pendente = None  # cada TEXT tem o seu texto
         elif tipo in _TIPOS_XLS and not atual["tipo"]:
             atual["tipo"] = _TIPOS_XLS[tipo]
-        elif tipo == _SERIES and len(atual["dados"]) < _SERIES_XLS_MAX:
-            atual["dados"].append({})  # as referências desta série vêm nos BRAI do bloco dela
-        elif tipo == _BRAI and blocos and blocos[-1] == _SERIES and atual["dados"] and len(d) >= 8:
+        elif tipo == _SERIES:
+            if len(atual["dados"]) < _SERIES_XLS_MAX:
+                atual["dados"].append({})  # as referências desta série vêm nos BRAI do bloco dela
+            else:  # os BRAI desta série não podem cair na última guardada
+                atual["series_alem"] = True
+        elif (
+            tipo == _BRAI
+            and blocos
+            and blocos[-1] == _SERIES
+            and atual["dados"]
+            and not atual.get("series_alem")
+            and len(d) >= 8
+        ):
             if d[1] == 2 and (ref := _referencia_3d(d[8 : 8 + struct.unpack_from("<H", d, 6)[0]])) is not None:
                 atual["dados"][-1][d[0]] = ref  # 0 nome, 1 valores, 2 categorias
         elif tipo == _SERIESTEXT and len(d) >= 4:
             texto = _texto_xls(d, 2, None, 1)[0].strip()
-            if blocos and blocos[-1] == _SERIES and len(atual["series"]) < _SERIES_XLS_MAX:
+            if blocos and blocos[-1] == _SERIES and not atual.get("series_alem"):
                 atual["series"].append(texto)
             elif blocos and blocos[-1] == _TEXT:
                 pendente = texto
