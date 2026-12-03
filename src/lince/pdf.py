@@ -1054,6 +1054,10 @@ def _sem_marca_dagua(md, itens):
 
 DOBRADO_X = 0.3  # deslocamento, em fração do corpo da letra, da segunda cópia do mesmo rótulo (sombra, negrito falso)
 DOBRADO_Y = 0.15
+# caracteres varridos para juntar as cópias: uma varredura do texto da página por rótulo dobrado. Uma página de
+# gráficos da EIA tem perto de 100 rótulos dobrados e 10 mil caracteres (1 milhão); a hostil, com milhares de rótulos
+# e um texto longo, levaria minutos
+DOBRADO_TRABALHO_MAX = 20_000_000
 
 
 def _sem_texto_dobrado(md, itens):
@@ -1087,7 +1091,12 @@ def _sem_texto_dobrado(md, itens):
                     dobras[texto] += 1
     if not copias:
         return md, itens
+    if len(dobras) * len(md) > DOBRADO_TRABALHO_MAX:  # o texto fica com as cópias emendadas, mas nada some dele
+        return md, [x for x in itens if id(x) not in copias]
     for texto, n in dobras.items():
+        _tique()
+        if texto + texto not in md and f"{texto} {texto}" not in md:
+            continue
         t = re.escape(texto)
         # a dupla começa ou termina numa fronteira; do outro lado, o extrator pode ter emendado o vizinho
         padrao = rf"(?<![^\s*]){t} ?{t}(?![^\s*])" if len(texto) < 2 else rf"(?<![^\s*]){t} ?{t}|{t} ?{t}(?![^\s*])"
@@ -1101,12 +1110,19 @@ def _rotulo_vertical(md, itens):
     pôs (um título entre dois parágrafos, uma palavra emendada no fim de um), e vai inteiro num bloco no fim da
     página. Só sai o pedaço achado uma vez, como bloco inteiro ou no fim de um bloco."""
     pedacos = []
-    for x in itens:
+    girados = [
+        x
+        for x in itens
+        if x.rotation
+        and abs(abs(x.rotation) % 180 - 90) <= 5
+        and x.font_size >= MARCA_DAGUA_CORPO_MIN
+        and 0 < len(x.text.strip()) <= 40
+    ]
+    if len(girados) * len(md) > DOBRADO_TRABALHO_MAX:  # rótulo de capa são um ou dois: milhares é arquivo hostil
+        return md
+    for x in girados:
+        _tique()
         texto = x.text.strip()
-        if not (x.rotation and abs(abs(x.rotation) % 180 - 90) <= 5 and x.font_size >= MARCA_DAGUA_CORPO_MIN):
-            continue
-        if not 0 < len(texto) <= 40:
-            continue
         palavra = re.escape(texto)
         inteiro = re.compile(rf"(?m)^(?:#{{1,6}}[ \t]+)?(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")
         no_fim = re.compile(rf"(?m)(?<=\S)[ \t]+(?:\*\*)?{palavra}(?:\*\*)?[ \t]*$")

@@ -742,6 +742,40 @@ def test_rotulo_dobrado_sai_uma_vez_mesmo_com_copia_que_o_texto_nao_trouxe():
     assert len(sobram) == 3
 
 
+def test_milhares_de_rotulos_dobrados_nao_prendem_a_pagina():
+    """5 mil rótulos desenhados duas vezes e o texto com as cópias emendadas: uma varredura do texto por rótulo levava
+    11 s. Acima do teto, as emendas ficam no texto (nada some) e as cópias saem dos itens."""
+    import time
+
+    from lince import pdf
+
+    itens = [_item(10, 20.0 * k + d, f"r{k}") for k in range(5000) for d in (0, 0.5)]
+    md = " ".join(f"r{k}r{k}" for k in range(5000))
+    inicio = time.perf_counter()
+
+    texto, sobram = pdf._sem_texto_dobrado(md, itens)
+
+    assert time.perf_counter() - inicio < 2
+    assert texto == md and len(sobram) == 5000
+
+
+def test_milhares_de_rotulos_verticais_grandes_nao_prendem_a_pagina():
+    """Rótulo vertical de capa são um ou dois; 5 mil, cada um procurado no texto inteiro, é arquivo hostil: o texto
+    fica como está."""
+    import time
+
+    from lince import pdf
+
+    itens = [_item(560, 20.0 * k, f"selo{k}", tamanho=60, girado=90) for k in range(5000)]
+    md = "\n\n".join(f"Parágrafo {k} do relatório selo{k}" for k in range(5000))
+    inicio = time.perf_counter()
+
+    texto = pdf._rotulo_vertical(md, itens)
+
+    assert time.perf_counter() - inicio < 2
+    assert texto == md
+
+
 def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):
     """O "20" desenhado duas vezes no eixo do gráfico vira "2020" no texto; o ano 2020 da prosa é igual e não pode virar
     "20". Sem como dizer qual "2020" é a emenda, o texto fica como está."""
