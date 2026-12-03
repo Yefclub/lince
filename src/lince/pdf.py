@@ -1305,6 +1305,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 if cruzam:
                     l = min(l, min(x.x for x in cruzam))
                     r = max(r, max(x.x + x.width for x in cruzam))
+            if not (eh_ocr or rotacao):
+                l, b, r, t = _faixa_da_ilustracao([l, b, r, t], itens_pg, W, H)
             regioes.append(("imagem", [l, b, r, t]))
     registro = [(m, x.text) for m, x in ocultos]
     # Texto que o extrator descartou (ex.: modo de renderização invisível) mas a camada de texto tem:
@@ -1888,6 +1890,34 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
         if achado := procurar(linhas, coluna):
             return achado
     return ""
+
+
+# Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa
+# do texto têm cada uma pelo menos um terço da altura. Uma linha de cabeçalho digital sobre um scan não divide a folha.
+FAIXA_LIVRE_MIN = 1 / 3
+FAIXA_LINHAS_MIN = 5  # linhas de texto nativo na folha: com menos, a foto é o conteúdo e vai inteira
+FAIXA_FOLGA = 6  # pontos entre o texto e o recorte da ilustração
+
+
+def _faixa_da_ilustracao(caixa, itens, W, H):
+    """A foto que cobre a folha inteira, com o texto nativo por cima, vai inteira para a IA, que relê a prosa. Quando
+    todo o texto fica de um lado e o outro tem uma faixa de largura total sem texto, cada um com pelo menos
+    FAIXA_LIVRE_MIN da altura, a ilustração é essa faixa (com os rótulos que estão nos pixels), e a prosa fica no texto
+    nativo. Na dúvida, a caixa volta como veio."""
+    l, b, r, t = caixa
+    if (r - l) * (t - b) < 0.99 * W * H:
+        return caixa
+    texto = [x for x in itens if x.width > 0 and x.height > 0 and x.text.strip() and not x.text.startswith("[Image:")]
+    if len(texto) < FAIXA_LINHAS_MIN:
+        return caixa
+    baixo, alto = min(x.y for x in texto), max(x.y + x.height for x in texto)
+    if alto - baixo < FAIXA_LIVRE_MIN * H:
+        return caixa
+    if H - alto >= FAIXA_LIVRE_MIN * H:  # ilustração em cima
+        return [0, min(alto + FAIXA_FOLGA, H), W, H]
+    if baixo >= FAIXA_LIVRE_MIN * H:  # ilustração embaixo
+        return [0, 0, W, max(baixo - FAIXA_FOLGA, 0)]
+    return caixa
 
 
 ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura

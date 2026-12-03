@@ -829,3 +829,59 @@ def test_secao_da_figura_termina_no_titulo_seguinte_com_ou_sem_marca(titulo):
     blocos = ["**Desocupação**", igual, igual, titulo, igual]
 
     assert _ultimo_da_secao(blocos, [1, 2, 4], 0, 4) == 2
+
+
+def _ficha(caminho, linhas, y0, passo=14):
+    """Foto que cobre a folha inteira (o fundo e o diagrama nos pixels) com `linhas` de texto nativo por cima, a
+    partir da altura `y0` para baixo."""
+    foto = Image.new("RGB", (612, 792), "black")
+    for k in range(6):  # o diagrama com os rótulos desenhados nos pixels, na metade de cima
+        foto.paste((200, 160 + k * 10, 40), (60 + k * 80, 80, 120 + k * 80, 300))
+    b = io.BytesIO()
+    foto.save(b, "PNG")
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    c.drawImage(ImageReader(io.BytesIO(b.getvalue())), 0, 0, 612, 792)
+    c.setFillColorRGB(1, 1, 1)
+    _linhas(c, 60, y0, [f"Linha {k + 1} da prosa da ficha, sobre o fundo da foto." for k in range(linhas)], 10, passo)
+    c.save()
+
+
+@pytest.mark.parametrize(
+    ("linhas", "y0", "passo", "caixa"),
+    [
+        (25, 380, 14, [0, 390, 612, 792]),  # texto embaixo (topo das letras em 384): a ilustração é a faixa de cima
+        (25, 760, 14, [0, 0, 612, 424]),  # texto em cima (a última linha começa em 430): a faixa de baixo
+        (50, 760, 14, [0, 0, 612, 792]),  # o texto ocupa a folha: a foto vai inteira
+        (4, 380, 100, [0, 0, 612, 792]),  # poucas linhas, mesmo espalhadas: a foto é o conteúdo
+        (8, 380, 14, [0, 0, 612, 792]),  # cabeçalho digital curto sobre a foto: a folha não se divide
+    ],
+)
+def test_foto_de_pagina_inteira_dividida_com_a_prosa_vai_so_na_faixa_da_ilustracao(tmp_path, linhas, y0, passo, caixa):
+    """Ficha do Webb, p. 2: a foto da folha traz o diagrama em cima e o fundo atrás da prosa. A tarefa é o diagrama,
+    não a folha inteira com a prosa, que fica no texto nativo; na dúvida, a folha vai inteira."""
+    p = tmp_path / "ficha.pdf"
+    _ficha(p, linhas, y0, passo)
+    leitor = Leitor()
+
+    plano = leitor.preparar(p)
+
+    (tarefa,) = plano.tarefas
+    assert tarefa.tipo == "imagem"
+    assert tarefa.caixa == pytest.approx(caixa, abs=3)
+    md = leitor.concluir(plano, {tarefa.id: "Diagrama do observatório"}).markdown
+    assert md.count(f"Linha {linhas} da prosa da ficha") == 1
+
+
+def test_foto_menor_que_a_folha_fica_com_a_propria_caixa(tmp_path):
+    """Só a foto que cobre a folha inteira vira faixa: a foto de meia página, com a prosa embaixo, é a caixa dela."""
+    p = tmp_path / "relatorio.pdf"
+    foto = io.BytesIO()
+    Image.new("RGB", (400, 250), (200, 160, 40)).save(foto, "PNG")
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    c.drawImage(ImageReader(io.BytesIO(foto.getvalue())), 100, 450, 400, 250)
+    _linhas(c, 60, 380, [f"Linha {k + 1} da prosa do relatório, abaixo da foto." for k in range(25)], 10, 14)
+    c.save()
+
+    (tarefa,) = Leitor().preparar(p).tarefas
+
+    assert tarefa.caixa == pytest.approx([94, 444, 506, 706], abs=1)  # a foto com a margem de sempre
