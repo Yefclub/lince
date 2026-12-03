@@ -11,7 +11,8 @@ Correções da auditoria em documentos reais (issues 150 e 151).
   escondido pelo `style`. O `@media` vale como numa tela de 1280 × 800 (largura, altura, densidade de pixels,
   orientação, `print` fora); `@supports` e `@layer` entram. A folha do `<noscript>` e do `<template>` não vale, e a
   aba inativa ou a sanfona fechada que um controle da página abre (link `#id`, `aria-controls`, `data-bs-target`)
-  fica no corpo, como o `<details>` fechado. Seletor ou condição que o Lince não sabe avaliar fica registrado em
+  fica no corpo, como o `<details>` fechado; o texto dela vai também para `texto_oculto_removido`, com a técnica dizendo
+  que ficou no texto (um link vazio não esconde nada em silêncio). Seletor ou condição que o Lince não sabe avaliar fica registrado em
   `partes_ilegiveis`, assim como a folha cujos seletores custariam demais nesta página (um teto de trabalho evita que
   uma folha hostil prenda a leitura); folha de estilo externa (`<link>`, `@import`) não é baixada.
 - **EPUB sem "Unknown Title" e com os títulos.** O título de enchimento que o LibreOffice grava sai, e os títulos
@@ -40,5 +41,6 @@ Correções da auditoria em documentos reais (issues 150 e 151).
   antes de qualquer página, e no servidor saem de uma cota à parte (20 por sessão, 500 com imagens à parte), com o
   corte nas pendências como `detalhe ampliado não lido`.
 - **Rótulo desenhado duas vezes.** O gráfico exportado com sombra desenha cada rótulo duas vezes quase no mesmo
-  lugar, e o extrator emendava as cópias ("1.251.25"); agora o rótulo sai uma vez, no texto e na leitura.
+  lugar, e o extrator emendava as cópias ("1.251.25"); agora o rótulo sai uma vez, no texto e na leitura. Na página
+  hostil, com milhares de rótulos, um teto de trabalho deixa as cópias no texto e registra o corte nas pendências.
 - A versão do pedido de leitura sobe para `leitura-v11` (o cache das leituras antigas não é reaproveitado).
