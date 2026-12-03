@@ -770,6 +770,19 @@ def planejar_office(path, pasta, ext=None):
                 ilegiveis.append(f"títulos: {corte}; os seguintes ficaram como texto")
 
         _complemento(titulos, "títulos", ilegiveis)
+    if ext == ".epub":  # o EPUB do LibreOffice não marca título: o sumário e o tamanho da letra dizem quais são
+
+        def titulos_epub():
+            nonlocal md
+            enchimento, achados, corte = _titulos_epub(path)
+            if enchimento:  # o título de enchimento do gravador ("Unknown Title") não é do documento
+                md = re.sub(rf"\A#\s+{re.escape(enchimento)}\s*(\n\n|\Z)", "", md.lstrip(), count=1)
+            if len(re.findall(r"(?m)^#{1,6} ", md)) < 2:  # quem marca os títulos (h1, h2...) já os tem no lugar certo
+                md = _com_titulos(md, achados)
+                if corte:
+                    ilegiveis.append(f"títulos: {corte}; os seguintes ficaram como texto")
+
+        _complemento(titulos_epub, "títulos", ilegiveis)
     if ext in (".docx", ".docm", ".rtf") or ext in ODF:  # o leitor do corpo não entrega a imagem do cabeçalho
 
         def imagens_bordas():
@@ -1268,6 +1281,113 @@ def _texto_comparavel(texto):
     """O texto sem a marcação que o leitor do corpo põe ou tira (ênfase, escape, código) e com os espaços
     normalizados: o título lido do RTF e o bloco do Markdown passam pela mesma regra."""
     return " ".join(re.sub(r"[*_`\\]", "", texto).split())
+
+
+_TITULOS_DE_ENCHIMENTO = {"Unknown Title"}  # o dc:title que o libepubgen (LibreOffice) grava quando não há título
+_SECAO_SEM_NOME = re.compile(r"Section \d+")  # a entrada do sumário que o libepubgen põe na seção sem título
+TITULO_DO_DOCUMENTO = 1.5  # vezes a letra do corpo: o primeiro parágrafo desse tamanho é o título do documento
+
+
+def _titulos_epub(path):
+    """(título de enchimento ou "", [(nível, texto)], motivo do corte ou None) do EPUB: as entradas do sumário de
+    navegação (nav do EPUB 3 ou toc.ncx do EPUB 2), no nível da profundidade delas, e o título do documento, o primeiro
+    parágrafo da primeira seção com letra bem maior que a do corpo (pela folha de estilo do pacote)."""
+    import posixpath
+
+    import tinycss2
+
+    from .legados import TITULOS_MAX
+
+    with zipfile.ZipFile(path) as z:
+        nomes = set(z.namelist())
+
+        def xml(nome):
+            return xml_ou_nada(z.read(nome)) if nome in nomes else None
+
+        recipiente = xml("META-INF/container.xml")
+        raiz_opf = (
+            next((e.get("full-path") for e in recipiente.iter() if e.tag.endswith("rootfile")), None)
+            if (recipiente is not None)
+            else None
+        )
+        opf = xml(raiz_opf) if raiz_opf else None
+        if opf is None:
+            return "", [], None
+        pasta = posixpath.dirname(raiz_opf)
+        caminho = lambda href: posixpath.normpath(posixpath.join(pasta, unquote(href)))  # noqa: E731
+        titulo = next((e.text or "" for e in opf.iter() if e.tag.endswith("}title")), "").strip()
+        enchimento = titulo if titulo in _TITULOS_DE_ENCHIMENTO else ""
+        itens = {e.get("id"): e for e in opf.iter() if e.tag.endswith("}item")}
+        entradas = []  # (profundidade, texto)
+        nav = next((e for e in itens.values() if "nav" in (e.get("properties") or "").split()), None)
+        if nav is not None and (doc := xml(caminho(nav.get("href") or ""))) is not None:
+            for ol in (e for e in doc.iter() if e.tag.endswith("}nav")):
+
+                def descer(lista, nivel):
+                    for li in (f for f in lista if f.tag.endswith("}li")):
+                        rotulo = next((f for f in li if f.tag.endswith("}a") or f.tag.endswith("}span")), None)
+                        if rotulo is not None:
+                            entradas.append((nivel, " ".join("".join(rotulo.itertext()).split())))
+                        for sub in (f for f in li if f.tag.endswith("}ol")):
+                            descer(sub, nivel + 1)
+
+                for lista in (f for f in ol if f.tag.endswith("}ol")):
+                    descer(lista, 1)
+                break
+        elif (
+            ncx := next((e for e in itens.values() if e.get("media-type") == "application/x-dtbncx+xml"), None)
+        ) is not None:
+            if (doc := xml(caminho(ncx.get("href") or ""))) is not None:
+
+                def pontos(no, nivel):
+                    for ponto in (f for f in no if f.tag.endswith("}navPoint")):
+                        texto = next((t for t in ponto.iter() if t.tag.endswith("}text")), None)
+                        if texto is not None:
+                            entradas.append((nivel, " ".join((texto.text or "").split())))
+                        pontos(ponto, nivel + 1)
+
+                for mapa in (e for e in doc.iter() if e.tag.endswith("}navMap")):
+                    pontos(mapa, 1)
+        # o tamanho da letra de cada classe, pela folha do pacote; o do corpo é o que mais texto usa
+        tamanhos = {}
+        for item in itens.values():
+            if item.get("media-type") == "text/css" and (nome := caminho(item.get("href") or "")) in nomes:
+                folha = tinycss2.parse_stylesheet(z.read(nome).decode("utf-8", "replace"), True, True)
+                for regra in (r for r in folha if r.type == "qualified-rule"):
+                    seletor = tinycss2.serialize(regra.prelude).strip()
+                    for d in tinycss2.parse_blocks_contents(regra.content, True, True):
+                        if d.type == "declaration" and d.lower_name == "font-size":
+                            valor = next((t for t in d.value if t.type == "dimension" and t.lower_unit == "pt"), None)
+                            if valor is not None and re.fullmatch(r"\.[\w-]+", seletor):
+                                tamanhos[seletor[1:]] = valor.value
+        espinha = [itens.get(e.get("idref")) for e in opf.iter() if e.tag.endswith("}itemref")]
+        primeiro, pesos = None, Counter()
+        for item in (i for i in espinha if i is not None):
+            if (doc := xml(caminho(item.get("href") or ""))) is None:
+                continue
+            for p in (e for e in doc.iter() if e.tag.endswith("}p")):
+                letras = [
+                    tamanhos.get(c) for span in p.iter() for c in (span.get("class") or "").split() if tamanhos.get(c)
+                ]
+                texto = " ".join("".join(p.itertext()).split())
+                if texto and letras:
+                    pesos[max(letras)] += len(texto)
+                    if primeiro is None:
+                        primeiro = (texto, max(letras))
+                elif texto and primeiro is None:
+                    primeiro = (texto, None)
+    achados, titulo_doc = [], None
+    if pesos and primeiro and primeiro[1] and primeiro[1] >= TITULO_DO_DOCUMENTO * pesos.most_common(1)[0][0]:
+        titulo_doc = primeiro[0]
+        achados.append((1, titulo_doc))
+    deslocamento = 1 if titulo_doc else 0
+    for nivel, texto in entradas:
+        if texto and not _SECAO_SEM_NOME.fullmatch(texto) and texto != titulo_doc:
+            achados.append((min(nivel + deslocamento, 6), texto))
+    corte = None
+    if len(achados) > TITULOS_MAX:
+        achados, corte = achados[:TITULOS_MAX], f"teto de {TITULOS_MAX} títulos lidos"
+    return enchimento, achados, corte
 
 
 def _com_titulos(md, titulos):

@@ -70,6 +70,11 @@ convertida para Excel 97-2003 pelo LibreOffice.
 seta e os rótulos Sim e Não em caixas de texto soltas), montado com python-pptx (autor "Autor teste") e convertido
 para o Impress pelo LibreOffice 24.2. Serve para provar a leitura das ligações, que o leitor do corpo não entrega.
 
+`lince_titulos_libreoffice.epub`: uma política de viagens fictícia (empresa e valores inventados) com título, cinco
+seções numeradas, uma tabela e uma imagem, montada com python-docx e exportada para EPUB pelo LibreOffice 24.2. O
+LibreOffice não marca os títulos (só a letra maior) e grava "Unknown Title" no título do pacote; serve para provar a
+leitura dos títulos pelo sumário e pela letra.
+
 `lince_titulos.rtf`: um manual fictício com um título de nível 1, dois de nível 2 e três parágrafos, montado com
 python-docx (autor "Autor teste") e convertido para RTF pelo LibreOffice 24.2. Serve para provar a leitura dos
 títulos pela folha de estilos do RTF.

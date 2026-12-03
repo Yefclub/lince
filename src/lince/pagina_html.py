@@ -1,12 +1,13 @@
 """HTML salvo (página, relatório exportado, e-mail em HTML): Markdown pelo html-to-markdown. Texto escondido sem
-ambiguidade (atributo hidden; display:none, opacity:0, visibility:hidden e fonte zero no estilo da própria tag ou nos
-atributos de apresentação do SVG) sai do corpo e vira alerta, assim como o conteúdo que o navegador não desenha
-(<datalist>, <noembed>, <noframes>, <dialog> fechado), a não ser que o display do autor o mostre. O style é lido pelo
-tinycss2, com a cascata do CSS (última declaração válida, !important vence, valor inválido descartado) e herança de
-visibility e font-size.
+ambiguidade (atributo hidden; display:none, opacity:0, visibility:hidden e fonte zero no estilo da própria tag, nas
+regras da folha <style> que a selecionam ou nos atributos de apresentação do SVG) sai do corpo e vira alerta, assim
+como o conteúdo que o navegador não desenha (<datalist>, <noembed>, <noframes>, <dialog> fechado), a não ser que o
+display do autor o mostre. O CSS é lido pelo tinycss2 e os seletores pelo cssselect, com a cascata (especificidade,
+ordem, !important acima do normal, style da tag acima da folha, valor inválido descartado) e herança de visibility e
+font-size.
 
 Limites (a página não é renderizada): cor do texto contra o fundo (branco sobre azul é visível, e a cor transparente
-também fica de fora), estilo de classe numa folha <style>, valor com função (calc, var, min, max, clamp), opacidade
+também fica de fora), folha externa (<link>, @import), valor com função (calc, var, min, max, clamp), opacidade
 quase zero, layout (fora da tela, text-indent negativo, tamanho zero com overflow, clip, zoom), font-size sem unidade
 do modo quirks, popover fechado e rp/title no corpo (ficam no corpo), hidden="until-found" e dialog fechado (vão para
 o alerta, embora a pessoa possa abri-los), altura de linha em unidade de tela e oblique com ângulo no atalho font
@@ -202,7 +203,7 @@ def planejar_html(path, pasta) -> dict:
         plano["ilegiveis"].append(f"html: aninhado além de {PROFUNDIDADE_MAX} níveis; o resto ficou de fora")
     plano["propriedades"] = _propriedades(raiz)
     herdado = {}
-    ocultos = _tirar_oculto(raiz, herdado)
+    ocultos = _tirar_oculto(raiz, herdado, _folha(raiz, plano["ilegiveis"]))
     prefixo = _prefixo_livre(texto)
     ancoras = _ancoras_do_documento(raiz, prefixo)
     # o desenho sai da árvore já limpa: só mostra texto que ficou no corpo; SVG que herda o invisível não é desenhado
@@ -370,16 +371,19 @@ def _px_do_atalho(tokens, pai_px, raiz_px):
     return tamanho
 
 
-def _efetivas(el, em_svg, pai_px, raiz_px) -> dict:
-    """Valor que vale para cada propriedade no próprio elemento, pela cascata do CSS."""
-    normais, importantes = {}, {}
-    for d in tinycss2.parse_blocks_contents(el.get("style") or "", skip_comments=True, skip_whitespace=True):
-        if d.type != "declaration" or d.lower_name not in _PROPRIEDADES or not (tokens := _tokens(d.value)):
-            continue
-        nome = "font-size" if d.lower_name == "font" else d.lower_name
-        if (valor := _classificar(d.lower_name, tokens, pai_px, raiz_px)) is not None:
-            (importantes if d.important else normais)[nome] = valor
-    efetivas = {**normais, **importantes}
+def _efetivas(el, em_svg, pai_px, raiz_px, da_folha=()) -> dict:
+    """Valor que vale para cada propriedade no próprio elemento, pela cascata do CSS: as regras da folha <style> que
+    o selecionam (`da_folha`: (importante, especificidade, ordem, nome, tokens)) e, acima delas, o style da tag; o
+    !important de cada camada vence o normal das duas."""
+    camadas = [(2 if imp else 0, espec, ordem, nome, tokens) for imp, espec, ordem, nome, tokens in da_folha]
+    declaracoes = tinycss2.parse_blocks_contents(el.get("style") or "", skip_comments=True, skip_whitespace=True)
+    for ordem, d in enumerate(declaracoes):
+        if d.type == "declaration" and d.lower_name in _PROPRIEDADES and (tokens := _tokens(d.value)):
+            camadas.append((3 if d.important else 1, (0, 0, 0), ordem, d.lower_name, tokens))
+    efetivas = {}
+    for _, _, _, nome_css, tokens in sorted(camadas, key=lambda c: c[:3]):  # o que vem depois vence
+        if (valor := _classificar(nome_css, tokens, pai_px, raiz_px)) is not None:
+            efetivas["font-size" if nome_css == "font" else nome_css] = valor
     if em_svg:  # atributo de apresentação: abaixo de qualquer declaração do style
         for nome in ("display", "opacity", "visibility", "font-size"):
             if nome not in efetivas and (atributo := el.get(nome)) is not None:
@@ -389,7 +393,78 @@ def _efetivas(el, em_svg, pai_px, raiz_px) -> dict:
     return efetivas
 
 
-def _tirar_oculto(raiz, svgs=None) -> list:
+FOLHA_REGRAS_MAX = 5000  # regras da folha <style> com propriedade que esconde, avaliadas por documento
+FOLHA_ELEMENTOS_MAX = 200_000  # elementos selecionados por essas regras, somados: acima disso a folha não é conferida
+_DINAMICAS = re.compile(  # estado que a página aberta não tem
+    r":(hover|focus|focus-within|focus-visible|active|visited|target|checked|invalid)\b", re.I
+)
+_SO_IMPRESSAO = re.compile(r"\s*(only\s+)?(print|speech)\s*", re.I)
+
+
+def _folha(raiz, ilegiveis) -> dict:
+    """As declarações da folha <style> (fora do SVG e das mídias de impressão) que podem esconder texto, por
+    elemento selecionado: id(elemento) -> (elemento, [(importante, especificidade, ordem, nome, tokens)]). O seletor
+    vira XPath pelo cssselect. O estado dinâmico (:hover, :focus...) e o pseudo-elemento não valem para o texto da
+    página como aberta; o seletor que o cssselect não traduz fica registrado. Acima dos tetos, a folha inteira fica
+    registrada como não conferida, em vez de pela metade."""
+    import cssselect
+
+    regras, ordem = [], 0
+
+    def percorrer(conteudo):
+        nonlocal ordem
+        for r in conteudo:
+            if r.type == "at-rule" and r.lower_at_keyword == "media" and r.content is not None:
+                if not _SO_IMPRESSAO.fullmatch(tinycss2.serialize(r.prelude)):  # impressão não vale na tela
+                    percorrer(tinycss2.parse_rule_list(r.content, skip_comments=True, skip_whitespace=True))
+                continue
+            if r.type != "qualified-rule":
+                continue
+            corpo = tinycss2.parse_blocks_contents(r.content, skip_comments=True, skip_whitespace=True)
+            decl = [
+                (d.important, d.lower_name, tokens)
+                for d in corpo
+                if d.type == "declaration" and d.lower_name in _PROPRIEDADES and (tokens := _tokens(d.value))
+            ]
+            if decl:
+                regras.append((tinycss2.serialize(r.prelude).strip(), decl, ordem))
+            ordem += 1
+
+    for estilo in raiz.iter("style"):
+        if next(estilo.iterancestors("svg"), None) is not None or _SO_IMPRESSAO.fullmatch(estilo.get("media") or "x"):
+            continue  # o CSS do SVG é do desenho; o de impressão não vale na tela
+        percorrer(tinycss2.parse_stylesheet(estilo.text or "", skip_comments=True, skip_whitespace=True))
+    if len(regras) > FOLHA_REGRAS_MAX:
+        ilegiveis.append(f"html: folha de estilo com mais de {FOLHA_REGRAS_MAX} regras que escondem: não conferida")
+        return {}
+    tradutor, saida, selecionados = cssselect.HTMLTranslator(), {}, 0
+    for texto, decl, ordem in regras:
+        try:
+            seletores = cssselect.parse(texto)
+        except cssselect.SelectorError:
+            ilegiveis.append(f"html: seletor de estilo não avaliado: {texto[:80]}")
+            continue
+        for seletor in seletores:
+            if _DINAMICAS.search(texto) or seletor.pseudo_element:
+                continue
+            try:
+                alvos = raiz.xpath(tradutor.selector_to_xpath(seletor))
+            except (cssselect.SelectorError, etree.XPathError):
+                ilegiveis.append(f"html: seletor de estilo não avaliado: {texto[:80]}")
+                continue
+            selecionados += len(alvos)
+            if selecionados > FOLHA_ELEMENTOS_MAX:
+                ilegiveis.append("html: folha de estilo selecionando elementos demais: não conferida")
+                return {}
+            espec = seletor.specificity()
+            for el in alvos:  # o elemento fica junto: o lxml recria o objeto Python, e o id dele sozinho seria reusado
+                saida.setdefault(id(el), (el, []))[1].extend(
+                    (imp, espec, ordem, nome, tokens) for imp, nome, tokens in decl
+                )
+    return saida
+
+
+def _tirar_oculto(raiz, svgs=None, folha=None) -> list:
     """Tira o que não aparece (scripts, estilos, <noscript>, partes do SVG que não são desenhadas) e o texto
     escondido, antes de olhar as imagens: imagem dentro de bloco oculto não é paga nem lida. Percurso com pilha, sem
     recursão, levando o estado herdado (tamanho da fonte em px, invisível): o texto de um nó escondido sai mesmo que
@@ -414,7 +489,8 @@ def _tirar_oculto(raiz, svgs=None) -> list:
             else:
                 _esvaziar(el)
             continue
-        efetivas = _efetivas(el, em_svg, px, raiz_px)
+        alvo, da_folha = (folha or {}).get(id(el), (None, ()))
+        efetivas = _efetivas(el, em_svg, px, raiz_px, da_folha if alvo is el else ())
         tecnica = None
         if el.get("hidden") is not None and not em_svg and efetivas.get("display") != "outro":
             tecnica = "atributo hidden"  # display do autor vence o hidden; revert volta a ele; no SVG não vale
