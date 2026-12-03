@@ -555,6 +555,61 @@ def fluxos_odp(path):
     return out
 
 
+def _series_xls(path, graficos, saldo, ilegiveis):
+    """Para cada gráfico do .xls, as séries com nome, categorias e valores lidos das células que as referências dos
+    BRAI apontam (pelo xlrd, uma aba por vez), ou [] quando alguma série não tem referência de valores: aí fica o
+    texto de antes, com o nome das séries. As células lidas saem do mesmo saldo dos gráficos OOXML."""
+    import xlrd
+
+    def texto(valor):
+        if isinstance(valor, float) and valor.is_integer():
+            return str(int(valor))
+        return "" if valor is None else str(valor)
+
+    saida, livro = [], xlrd.open_workbook(path, on_demand=True)
+    try:
+        abas = {}
+
+        def celulas(ref, abas_xti):
+            xti, l1, l2, c1, c2 = ref
+            if xti >= len(abas_xti) or (n := abas_xti[xti]) >= livro.nsheets:
+                raise ValueError("referência a uma aba que não existe")
+            quantas = (l2 - l1 + 1) * (c2 - c1 + 1)
+            if quantas > saldo[0]:
+                raise OverflowError
+            saldo[0] -= quantas
+            if n not in abas:
+                abas[n] = livro.sheet_by_index(n)
+            aba = abas[n]
+            return [
+                texto(aba.cell_value(i, j)) if i < aba.nrows and j < aba.ncols else ""
+                for i in range(l1, l2 + 1)
+                for j in range(c1, c2 + 1)
+            ]
+
+        for g in graficos:
+            series = []
+            try:
+                for k, refs in enumerate(g["dados"]):
+                    if 1 not in refs:
+                        series = []
+                        break
+                    nome = " ".join(celulas(refs[0], g["abas"])) if 0 in refs else ""
+                    nome = nome or (g["series"][k] if k < len(g["series"]) else f"Série {k + 1}")
+                    cats = celulas(refs[2], g["abas"]) if 2 in refs else []
+                    series.append({"nome": nome, "cats": cats, "vals": celulas(refs[1], g["abas"]), "ref": ""})
+            except OverflowError:
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: teto de células dos gráficos")
+                series = []
+            except (ValueError, IndexError, xlrd.XLRDError) as e:
+                ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: valores não lidos ({type(e).__name__})")
+                series = []
+            saida.append(series)
+    finally:
+        livro.release_resources()
+    return saida
+
+
 def mermaid_do_fluxo(arestas):
     """Diagrama Mermaid com a direção e o rótulo de cada ligação."""
     ids, linhas = {}, ["```mermaid", "flowchart LR"]
@@ -881,7 +936,13 @@ def planejar_office(path, pasta, ext=None):
                 graficos, corte = legados.graficos_xls(o, os.path.getsize(path))
             if corte:
                 ilegiveis.append(f"gráficos: {corte}")
-            for g in (g for g in graficos if not g["oculto"]):  # o de aba oculta fica fora do corpo, como ela
+            visiveis = [g for g in graficos if not g["oculto"]]  # o de aba oculta fica fora do corpo, como ela
+            series = _series_xls(path, visiveis, saldo_graficos, ilegiveis)
+            for g, dados in zip(visiveis, series, strict=True):
+                if dados:  # os dados que o gráfico desenha, pelas referências das séries, como no .xlsx
+                    extras.append(grafico_md({"tipo": g["tipo"] or "tipo não identificado", "titulo": g["titulo"],
+                                              "series": dados}))  # fmt: skip
+                    continue
                 linhas = [f"**Gráfico ({g['tipo'] or 'tipo não identificado'}): {g['titulo'] or 'sem título'}**"]
                 if g["series"]:
                     linhas.append("Séries: " + ", ".join(g["series"]) + ".")

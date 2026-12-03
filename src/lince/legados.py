@@ -293,6 +293,22 @@ _CHART_BOF, _TEXT, _SERIESTEXT, _OBJECTLINK, _SERIES, _BEGIN, _END = (
 )
 _TIPOS_XLS = {0x1017: "barras", 0x1018: "linhas", 0x1019: "pizza", 0x101A: "área", 0x101B: "dispersão",
               0x103E: "radar", 0x103F: "superfície", 0x1040: "radar"}  # fmt: skip
+_BRAI, _EXTERNSHEET = 0x1051, 0x0017
+_PTG_REF3D, _PTG_AREA3D = {0x3A, 0x5A, 0x7A}, {0x3B, 0x5B, 0x7B}
+
+
+def _referencia_3d(rgce):
+    """(índice 3D, primeira linha, última linha, primeira coluna, última coluna) da fórmula de um BRAI que é só uma
+    referência ou uma área de outra aba (ptgRef3d, ptgArea3d), ou None (fórmula, constante, nome definido)."""
+    if len(rgce) >= 7 and rgce[0] in _PTG_REF3D:
+        xti, linha, coluna = struct.unpack_from("<HHH", rgce, 1)
+        return xti, linha, linha, coluna & 0x3FFF, coluna & 0x3FFF
+    if len(rgce) >= 11 and rgce[0] in _PTG_AREA3D:
+        xti, l1, l2, c1, c2 = struct.unpack_from("<HHHHH", rgce, 1)
+        return xti, l1, l2, c1 & 0x3FFF, c2 & 0x3FFF
+    return None
+
+
 GRAFICOS_XLS_MAX = 256  # gráficos por arquivo; um painel real tem dezenas
 _SERIES_XLS_MAX = 64
 
@@ -309,10 +325,14 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
         return [], None  # só BIFF8: o Excel 5/95 grava gráfico de outro jeito
     saida, atual, profundidade, blocos, anterior, pendente = [], None, 0, [], None, None
     estados, aberta, na_oculta, fim = {}, False, False, 0  # estados: início de cada aba (BOUNDSHEET.lbPlyPos) → hsState
+    abas_xti = []  # EXTERNSHEET: índice da referência 3D → aba
     for tipo, d in _registros(b, 0, Orcamento(len(b))):
         inicio, fim = fim, fim + 4 + len(d)
         if tipo == _FILEPASS:
             return saida, None  # protegida por senha: o resto é cifrado
+        if tipo == _EXTERNSHEET and atual is None and len(d) >= 2 and not abas_xti:
+            quantos = struct.unpack_from("<H", d, 0)[0]
+            abas_xti = [struct.unpack_from("<H", d, 2 + 6 * k + 2)[0] for k in range(min(quantos, (len(d) - 2) // 6))]
         if tipo == _BOUNDSHEET and len(d) >= 5:
             if (onde := struct.unpack_from("<I", d, 0)[0]) in estados:
                 raise ValueError("duas abas no mesmo lugar do arquivo")  # não dá para saber de qual é cada gráfico
@@ -326,7 +346,7 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
                 # a folha de gráfico é uma aba; o gráfico embutido é da aba em que está. Trecho que nenhuma aba aponta
                 # o Excel não mostra: conta como oculto
                 oculto = bool(estados[inicio]) if inicio in estados else (na_oculta if aberta else True)
-                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto}
+                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto, "dados": [], "abas": abas_xti}
                 profundidade, blocos, pendente = 0, [], None
             else:
                 aberta, na_oculta = True, bool(estados.get(inicio, 1)) if inicio else False  # o primeiro é o livro
@@ -352,6 +372,11 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
             pendente = None  # cada TEXT tem o seu texto
         elif tipo in _TIPOS_XLS and not atual["tipo"]:
             atual["tipo"] = _TIPOS_XLS[tipo]
+        elif tipo == _SERIES and len(atual["dados"]) < _SERIES_XLS_MAX:
+            atual["dados"].append({})  # as referências desta série vêm nos BRAI do bloco dela
+        elif tipo == _BRAI and blocos and blocos[-1] == _SERIES and atual["dados"] and len(d) >= 8:
+            if d[1] == 2 and (ref := _referencia_3d(d[8 : 8 + struct.unpack_from("<H", d, 6)[0]])) is not None:
+                atual["dados"][-1][d[0]] = ref  # 0 nome, 1 valores, 2 categorias
         elif tipo == _SERIESTEXT and len(d) >= 4:
             texto = _texto_xls(d, 2, None, 1)[0].strip()
             if blocos and blocos[-1] == _SERIES and len(atual["series"]) < _SERIES_XLS_MAX:
