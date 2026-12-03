@@ -64,5 +64,34 @@ def test_slide_com_formas_demais_fica_sem_diagrama():
         _registro(0x03EE, _registro(0xF003, poucas + _registro(0xF005, regra, conteiner=True), conteiner=True), True),
     ]
     dados = b"".join(slides)
+    ilegiveis = []
 
-    assert legados.fluxos_ppt(_OleFalso(dados), len(dados)) == {2: [("A", "→", "B", None)]}
+    assert legados.fluxos_ppt(_OleFalso(dados), len(dados), ilegiveis) == {2: [("A", "→", "B", None)]}
+    assert ilegiveis == ["diagrama do slide 1: mais de 500 formas e ligações; ficaram só as caixas soltas"]
+
+
+def test_slide_com_ligacoes_demais_fica_sem_diagrama():
+    """Poucas formas e milhares de regras de conector: cada rótulo procuraria o conector mais perto entre todas."""
+    poucas = (
+        _forma(10, 1, "A") + _forma(11, 1, "B", x=300) + _forma(999, 32, seta_fim=True, x=150) + _forma(12, 1, "Sim")
+    )
+    regras = b"".join(_registro(0xF012, struct.pack("<IIIIII", 2, 10, 11, 999, 3, 1)) for _ in range(600))
+    slide = _registro(
+        0x03EE, _registro(0xF003, poucas + _registro(0xF005, regras, conteiner=True), conteiner=True), True
+    )
+    ilegiveis = []
+
+    assert legados.fluxos_ppt(_OleFalso(slide), len(slide), ilegiveis) == {}
+    assert ilegiveis == ["diagrama do slide 1: mais de 500 formas e ligações; ficaram só as caixas soltas"]
+
+
+def test_balao_nao_e_conector():
+    """O tipo 41 (balão de fala) não é conector: com texto curto e solto, é o rótulo da ligação mais perto."""
+    formas = _forma(10, 1, "A") + _forma(11, 1, "B", x=300) + _forma(999, 32, seta_fim=True, x=150)
+    regra = _registro(0xF012, struct.pack("<IIIIII", 2, 10, 11, 999, 3, 1))
+    balao = _forma(20, 41, "Sim", x=160)
+    slide = _registro(
+        0x03EE, _registro(0xF003, formas + balao + _registro(0xF005, regra, conteiner=True), conteiner=True), True
+    )
+
+    assert legados.fluxos_ppt(_OleFalso(slide), len(slide)) == {1: [("A", "→", "B", "Sim")]}

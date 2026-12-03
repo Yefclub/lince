@@ -407,13 +407,14 @@ def grafico_md(g, saldo=None, ilegiveis=None):
     return "\n".join(linhas)
 
 
-FORMAS_FLUXO_MAX = 500  # formas e conectores de um slide num diagrama; acima disso é outra coisa, ou arquivo hostil
+FORMAS_FLUXO_MAX = legados.FLUXO_FORMAS_MAX  # formas e conectores de um slide num diagrama; acima, outra coisa
 # (o rótulo procura o conector mais perto: o custo é rótulos × conectores)
 
 
-def fluxos_pptx(path):
+def fluxos_pptx(path, ilegiveis=None):
     """Diagrama de formas: caixas e setas (conectores ligados) viram arestas, com o rótulo da seta
-    (caixa de texto curta solta perto do conector, ex.: Sim/Não)."""
+    (caixa de texto curta solta perto do conector, ex.: Sim/Não). O slide com conector e mais de FORMAS_FLUXO_MAX
+    formas fica sem diagrama, em `ilegiveis`."""
     from pptx import Presentation
 
     prs = Presentation(path)
@@ -421,6 +422,8 @@ def fluxos_pptx(path):
     for n, slide in enumerate(prs.slides, 1):
         formas = list(slide.shapes)
         if len(formas) > FORMAS_FLUXO_MAX:
+            if ilegiveis is not None and any(sh._element.tag.endswith("}cxnSp") for sh in formas):
+                ilegiveis.append(f"diagrama do slide {n}: {legados.FLUXO_PULADO}")
             continue
         nomes = {sh.shape_id: (sh.text_frame.text.strip() if sh.has_text_frame else sh.name) for sh in formas}
         conectores, ligados = [], set()
@@ -489,11 +492,11 @@ def _cm(valor):
         return None
 
 
-def fluxos_odp(path):
+def fluxos_odp(path, ilegiveis=None):
     """Diagrama de formas do Impress: as formas com id e os conectores ligados a elas (draw:start-shape e
     draw:end-shape) viram arestas, com a direção pela ponta de seta do estilo do conector e o rótulo pelo texto do
     próprio conector ou por uma forma curta, sem ligação, perto dele (Sim/Não). Mesmo formato de `fluxos_pptx`. O
-    slide com mais de FORMAS_FLUXO_MAX formas fica sem diagrama, como no .pptx."""
+    slide com mais de FORMAS_FLUXO_MAX formas fica sem diagrama, em `ilegiveis`, como no .pptx."""
     with zipfile.ZipFile(path) as z:
         if "content.xml" not in z.namelist():
             return {}
@@ -531,7 +534,11 @@ def fluxos_odp(path):
                 x, y, w, h = (_cm(el.get(f"{_ODF_SVG}{k}")) for k in ("x", "y", "width", "height"))
                 if None not in (x, y, w, h):
                     soltas.append((t, x + w / 2, y + h / 2))
-        if not conectores or len(conectores) + len(soltas) + len(nomes) > FORMAS_FLUXO_MAX:
+        if not conectores:
+            continue
+        if len(conectores) + len(soltas) + len(nomes) > FORMAS_FLUXO_MAX:
+            if ilegiveis is not None:
+                ilegiveis.append(f"diagrama do slide {n}: {legados.FLUXO_PULADO}")
             continue
         rotulos = {}
         for t, cx, cy in soltas:
@@ -982,7 +989,7 @@ def planejar_office(path, pasta, ext=None):
             if not olefile.isOleFile(path):
                 return
             with olefile.OleFileIO(path) as o:
-                fluxos = legados.fluxos_ppt(o, os.path.getsize(path))
+                fluxos = legados.fluxos_ppt(o, os.path.getsize(path), ilegiveis)
             for n, arestas in fluxos.items():
                 extras.append(
                     f"**Diagrama do slide {n}:**\n\n"
@@ -995,7 +1002,7 @@ def planejar_office(path, pasta, ext=None):
     if ext == ".odp":  # o leitor do corpo entrega as caixas soltas, sem as ligações
 
         def diagramas_odp():
-            for n, arestas in fluxos_odp(path).items():
+            for n, arestas in fluxos_odp(path, ilegiveis).items():
                 extras.append(
                     f"**Diagrama do slide {n}:**\n\n"
                     + mermaid_do_fluxo(arestas)
@@ -1010,7 +1017,7 @@ def planejar_office(path, pasta, ext=None):
             nonlocal md
             partes = re.split(r"(?m)^(<!-- slide \d+ -->)$", md)
             inicio = {int(re.search(r"\d+", partes[k]).group()): k + 1 for k in range(1, len(partes), 2)}
-            for n, arestas in fluxos_pptx(io.BytesIO(limpeza.dados)).items():
+            for n, arestas in fluxos_pptx(io.BytesIO(limpeza.dados), ilegiveis).items():
                 texto = (
                     f"**Diagrama do slide {n}:**\n\n"
                     + mermaid_do_fluxo(arestas)

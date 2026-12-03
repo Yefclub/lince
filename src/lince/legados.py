@@ -483,17 +483,19 @@ def ppt(o, teto) -> dict:
 _GRUPO, _FORMA, _ANCORA_FILHA, _CAIXA_DE_TEXTO = 0xF003, 0xF004, 0xF00F, 0xF00D
 _SLIDE, _FSP, _FOPT, _ANCORA_CLIENTE, _REGRA_CONECTOR = 0x03EE, 0xF00A, 0xF00B, 0xF010, 0xF012
 _SETA_INICIO, _SETA_FIM = 0x01D0, 0x01D1  # lineStartArrowhead e lineEndArrowhead do OfficeArtFOPT
-_CONECTORES = set(range(32, 42))  # msosptStraightConnector1, Bent e Curved Connector 2 a 5
+_CONECTORES = set(range(32, 41))  # msosptStraightConnector1, Bent e Curved Connector 2 a 5 (o 41 já é balão)
 FLUXO_FORMAS_MAX = 500  # formas e conectores de um slide num diagrama, como no .pptx e no .odp
+FLUXO_PULADO = f"mais de {FLUXO_FORMAS_MAX} formas e ligações; ficaram só as caixas soltas"
 _ROTULO_DISTANCIA = 461  # 0,8 polegada em unidades mestras (576 por polegada), a mesma do .pptx
 
 
-def fluxos_ppt(o, teto) -> dict:
+def fluxos_ppt(o, teto, ilegiveis=None) -> dict:
     """Diagrama de formas de cada slide do .ppt: {slide: [(origem, seta, destino, rótulo)]}, no formato do .pptx e do
     .odp. As ligações vêm das regras de conector (FConnectorRule: forma do começo, forma do fim, conector); a direção,
     das pontas de seta do conector; o rótulo, de uma forma curta, sem ligação, perto do conector (Sim/Não). Os slides
     vêm, na ordem da apresentação, da lista de slides do documento pela cadeia de persistência; sem ela, os slides são
-    os do stream, na ordem em que estão."""
+    os do stream, na ordem em que estão. O slide com mais de FLUXO_FORMAS_MAX formas e ligações fica sem diagrama, em
+    `ilegiveis` (o rótulo procura o conector mais perto: o custo é rótulos × ligações)."""
     b = ler_stream(o, "PowerPoint Document", teto)
     orcamento = Orcamento(len(b))
     cadeia = _objetos_vivos(b, ler_stream(o, "Current User", teto), orcamento) if o.exists("Current User") else None
@@ -504,7 +506,11 @@ def fluxos_ppt(o, teto) -> dict:
             continue
         fim = min(inicio + 8 + struct.unpack_from("<I", b, inicio + 4)[0], len(b))
         formas, regras = _formas_do_slide(b, inicio + 8, fim, orcamento)
-        if len(formas) > FLUXO_FORMAS_MAX or not regras:
+        if not regras:
+            continue
+        if len(formas) + len(regras) > FLUXO_FORMAS_MAX:
+            if ilegiveis is not None:
+                ilegiveis.append(f"diagrama do slide {n}: {FLUXO_PULADO}")
             continue
         if arestas := _arestas(formas, regras):
             saida[n] = arestas
