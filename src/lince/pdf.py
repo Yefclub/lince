@@ -1671,7 +1671,11 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     from PIL import Image
 
                     tamanho = tuple(max(1, round(n * base / fator)) for n in recorte.size)
-                    ampliada, recorte = recorte, recorte.resize(tamanho, Image.Resampling.LANCZOS)
+                    # na metade exata, a média de 2 × 2 pixels: o mesmo que renderizar na escala de sempre, mais rápido
+                    reduzida = recorte.reduce(2) if fator == 2 * base else None
+                    if reduzida is None or reduzida.size != tamanho:
+                        reduzida = recorte.resize(tamanho, Image.Resampling.LANCZOS)
+                    ampliada, recorte = recorte, reduzida
                 chave = hashlib.sha256(recorte.tobytes()).hexdigest()
                 if so_ocr and tipo == "imagem":
                     info["ocr_da_imagem"] = cache.get(chave, tid)
