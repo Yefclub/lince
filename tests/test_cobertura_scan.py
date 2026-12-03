@@ -175,3 +175,57 @@ def test_scan_misto_consumo_da_linha_digital_fica_na_faixa_certa(tmp_path):
         r = leitor.concluir(plano, respostas)
         assert r.markdown.count(texto) == 2
         assert r.markdown.strip().endswith(texto)
+
+
+def _scan_com_grafico(arquivo, grafico=True):
+    """Página escaneada (imagem da folha inteira) com a camada invisível de OCR sobre as linhas de texto e, à direita,
+    um gráfico pequeno, só traço: eixos e uma curva."""
+    imagem = Image.new("RGB", (1500, 2400), "white")
+    desenho = ImageDraw.Draw(imagem)
+    fonte = ImageFont.load_default(size=30)
+    linhas = [f"Nível do poço {n} medido em campo no trimestre." for n in range(12)]
+    for n, linha in enumerate(linhas):
+        desenho.text((60, 120 + 60 * n), linha, font=fonte, fill="black")
+    if grafico:
+        desenho.line([(900, 1500), (900, 2100), (1400, 2100)], fill="black", width=4)
+        desenho.line(
+            [(900 + 10 * k, 1800 - int(200 * ((k % 10) / 10)) - 2 * k) for k in range(50)], fill="black", width=3
+        )
+    pdf = canvas.Canvas(str(arquivo), pagesize=(500, 800))
+    pdf.drawImage(ImageReader(imagem), 0, 0, 500, 800)
+    texto = pdf.beginText()
+    texto.setTextRenderMode(3)
+    texto.setFont("Helvetica", 10)
+    for n, linha in enumerate(linhas):
+        texto.setTextOrigin(20, 800 - (120 + 60 * n + 26) / 3)
+        texto.textLine(linha)
+    pdf.drawText(texto)
+    pdf.save()
+    return linhas
+
+
+def test_figura_de_scan_vai_tambem_ampliada_depois_da_pagina(tmp_path):
+    """A página inteira continua na escala de sempre; o gráfico dela vai também num recorte com o dobro de pixels,
+    por último na fila e logo depois da leitura da página."""
+    arquivo = tmp_path / "scan.pdf"
+    _scan_com_grafico(arquivo)
+    leitor = Leitor(agrupar=False)
+    plano = leitor.preparar(arquivo)
+
+    pagina, detalhe = plano.tarefas
+    assert "Detalhe ampliado" in detalhe.instrucao and "Detalhe ampliado" not in pagina.instrucao
+    l, b, r, t = detalhe.caixa
+    assert 280 <= l <= 300 and r >= 466 and 90 <= b <= 105 and 300 <= t <= 340  # o gráfico, sem o texto
+    with Image.open(io.BytesIO(pagina.imagem)) as p, Image.open(io.BytesIO(detalhe.imagem)) as d:
+        assert p.size == (1000, 1600)  # a página como antes
+        assert d.width >= 2 * (r - l) * 2 - 80  # o gráfico com o dobro de pixels
+
+    md = leitor.concluir(plano, {pagina.id: "Texto da página.", detalhe.id: "Gráfico (linha): nível do poço"}).markdown
+    assert md.index("Texto da página.") < md.index("Gráfico (linha): nível do poço")
+
+
+def test_scan_so_de_texto_nao_ganha_detalhe(tmp_path):
+    arquivo = tmp_path / "scan.pdf"
+    _scan_com_grafico(arquivo, grafico=False)
+
+    assert len(Leitor(agrupar=False).preparar(arquivo).tarefas) == 1

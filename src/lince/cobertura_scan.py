@@ -126,3 +126,86 @@ def texto_digital_fora_do_raster(imagem, itens, objetos_texto, rasters, w, h, ro
             inicio, fim = sorted((y_exibido(l, b), y_exibido(r, t)))
             digital.append((inicio, horizontal, fim, item.text.strip()))
     return [(inicio, fim, texto) for inicio, _, fim, texto in sorted(digital)]
+
+
+DETALHE_CELULA = 32  # px da imagem ampliada por célula da grade de tinta (~8 pt na escala 4)
+DETALHE_TINTA = 12  # média da célula (0–255) com ~5% de pixels escuros (na imagem reduzida): a célula tem traço
+DETALHES_MAX = 3  # recortes ampliados por página escaneada
+DETALHE_CELULAS_MIN = 8  # células com traço num pedaço de figura
+DETALHE_AREA_MAX = 0.6  # fração da página: acima disso, ampliar não mostra nada que a página inteira não mostre
+
+
+def figuras_do_scan(imagem, textos, tique):
+    """As áreas de traço de uma página escaneada que não são texto do OCR (diagrama, gráfico, foto): a tinta fora das
+    caixas de texto, em células, juntada por vizinhança. `textos`: caixas (l, t, r, b) em pixels da imagem. Devolve
+    até DETALHES_MAX caixas, da maior para a menor."""
+    from collections import deque
+
+    w, h = imagem.size
+    gw, gh = -(-w // DETALHE_CELULA), -(-h // DETALHE_CELULA)
+    # a média de 4 × 4 pixels apaga a franja dos glifos que a caixa do OCR não cobre; o traço da figura fica
+    reduzida = imagem.convert("L").resize((max(1, w // 4), max(1, h // 4)), Image.Resampling.BICUBIC)
+    escura = reduzida.point([255] * 128 + [0] * 128)
+    grade = escura.resize((gw, gh), Image.Resampling.BOX).load()
+    texto = set()
+    for l, t, r, b in textos:
+        tique()
+        for cy in range(max(0, int(t) // DETALHE_CELULA), min(gh, int(b) // DETALHE_CELULA + 1)):
+            texto.update(
+                (cx, cy) for cx in range(max(0, int(l) // DETALHE_CELULA), min(gw, int(r) // DETALHE_CELULA + 1))
+            )
+    cheias = {(x, y) for y in range(gh) for x in range(gw) if grade[x, y] >= DETALHE_TINTA and (x, y) not in texto}
+    caixas = []
+    while cheias:
+        tique()
+        inicio = cheias.pop()
+        fila, grupo = deque([inicio]), [inicio]
+        while fila:
+            cx, cy = fila.popleft()
+            for dx in range(-2, 3):
+                for dy in range(-2, 3):
+                    if (vizinha := (cx + dx, cy + dy)) in cheias:
+                        cheias.remove(vizinha)
+                        fila.append(vizinha)
+                        grupo.append(vizinha)
+        if len(grupo) >= DETALHE_CELULAS_MIN:  # o farelo da legenda não serve de ponte entre duas figuras
+            xs, ys = [c[0] for c in grupo], [c[1] for c in grupo]
+            caixas.append([len(grupo), min(xs), min(ys), max(xs) + 1, max(ys) + 1])
+    # os pedaços de uma figura que os rótulos do OCR separaram: as caixas a até 4 células uma da outra se juntam
+    juntou = True
+    while juntou:
+        juntou = False
+        for a, b in ((a, b) for k, a in enumerate(caixas) for b in caixas[k + 1 :]):
+            tique()
+            if a[1] - 4 < b[3] and b[1] - 4 < a[3] and a[2] - 4 < b[4] and b[2] - 4 < a[4]:
+                a[:] = [a[0] + b[0], min(a[1], b[1]), min(a[2], b[2]), max(a[3], b[3]), max(a[4], b[4])]
+                caixas.remove(b)
+                juntou = True
+                break
+    figuras = [
+        [x * DETALHE_CELULA for x in caixa]
+        for n, *caixa in sorted(caixas, reverse=True)
+        if _tem_traco(imagem, [x * DETALHE_CELULA for x in caixa])
+        and (caixa[2] - caixa[0]) * DETALHE_CELULA >= 0.12 * w
+        and (caixa[3] - caixa[1]) * DETALHE_CELULA >= 0.06 * h
+        and (caixa[2] - caixa[0]) * (caixa[3] - caixa[1]) * DETALHE_CELULA**2 <= DETALHE_AREA_MAX * w * h
+    ]
+    return [[l, t, min(w, r), min(h, b)] for l, t, r, b in figuras[:DETALHES_MAX]]
+
+
+TRACO_MIN = 0.15  # fração do lado da figura: o traço contínuo mais longo de um eixo, curva, moldura ou foto
+
+
+def _tem_traco(imagem, caixa):
+    """Figura tem traço contínuo longo (eixo, moldura, curva, a mancha de uma foto); pontilhado de sumário e farelo
+    de texto, só pedaços do tamanho de uma letra. Na resolução da imagem: reduzida, a linha fina some."""
+    l, t, r, b = caixa
+    recorte = imagem.crop((l, t, r, b)).convert("L").point([255] * 160 + [0] * 96)
+    w, h = recorte.size
+    if not w or not h:
+        return False
+    linhas = recorte.tobytes()
+    colunas = recorte.transpose(Image.Transpose.TRANSPOSE).tobytes()
+    maior_linha = max((len(m.group()) for m in _TRACOS.finditer(linhas)), default=0)  # pode emendar duas linhas
+    maior_coluna = max((len(m.group()) for m in _TRACOS.finditer(colunas)), default=0)
+    return min(maior_linha, w) >= max(10, TRACO_MIN * w) or min(maior_coluna, h) >= max(10, TRACO_MIN * h)

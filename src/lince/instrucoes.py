@@ -44,6 +44,12 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
                 out += f"\n\nTEXTO NATIVO do recorte {it['n']}:\n<<<\n{it['ancora']}\n>>>"
         return out
     out = prompt + f"\n\nTipo do recorte: {MODOS.get(t['modo'], 'Imagem dentro de um documento.')}"
+    if t.get("detalhe"):
+        out += (
+            "\n\nDetalhe ampliado de uma figura de página escaneada (a página inteira vai em outra leitura):"
+            " transcreva a figura (diagrama, gráfico, tabela, foto) com o que só a ampliação deixa ler, como"
+            " rótulos, valores e legendas; não transcreva a prosa em volta."
+        )
     if t.get("vista_inteira"):
         out += (
             "\n\nO recorte pode reunir vários painéis lado a lado (mapas de detalhe, quadros): transcreva um painel"

@@ -126,6 +126,21 @@ FUNDOS_PX_MAX = 20_000_000
 PESADA = "conteúdo demais para a análise visual"
 
 
+CAIXAS_OCR_MAX = 20_000  # retângulos de texto por página: uma página de livro escaneado tem uns mil
+
+
+def _caixas_de_texto(page, ox, oy):
+    tp = page.get_textpage()
+    try:
+        caixas = []
+        for k in range(min(tp.count_rects(), CAIXAS_OCR_MAX)):
+            l, b, r, t = tp.get_rect(k)
+            caixas.append((l - ox, b - oy, r - ox, t - oy))
+        return caixas
+    finally:
+        tp.close()
+
+
 def texto_pdfium(page):
     tp = page.get_textpage()
     return tp.get_text_bounded()
@@ -264,6 +279,8 @@ def planejar_pdf(path, pasta):
             {"tecnicas": ["não conferido"], "texto": "", "alerta": f"{NAO_CONFERIDO}: {faixa} ({motivo})"}
         )
     pendentes += [f"{faixa}: não lidas ({motivo})" for faixa, motivo in _faixas(nao_lidas)]
+    # os recortes ampliados dos scans por último: o teto de leituras corta eles antes de qualquer página
+    tarefas.sort(key=lambda t: bool(t.get("detalhe")))
     plano = {"tipo": "pdf", "paginas": paginas, "paginas_total": total, "tarefas": tarefas, "texto_oculto": seguranca,
              "pendentes": pendentes}  # fmt: skip
     if propriedades:
@@ -609,6 +626,8 @@ def _coleta(doc, i):
             "texto": texto_pdfium(page),
             "formulario": campos_visiveis(doc, page),
             "texto_visivel": texto_visivel,
+            # a camada invisível de OCR: as caixas dizem o que é texto no scan e o que é figura
+            "caixas_ocr": [] if texto_visivel else _caixas_de_texto(page, ox, oy),
         }
     finally:
         page.close()
@@ -1440,7 +1459,25 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     if rota == "nativa":
         return info, None
     retrato = (H >= W) if rotacao in (0, 180) else (W >= H)  # como é exibida: a de pé ganha o dobro e é dividida
-    fator = (2 * 1568 / max(W, H) if retrato else 1568 / max(W, H)) if rota == "pagina" else escala(W, H, 2.0)
+    # A camada invisível de um scan representa a mesma folha que o recorte. Uma foto
+    # parcial, uma imagem composta de fatias ou um texto digital sobreposto não bastam.
+    so_ocr = (
+        rota != "pagina"
+        and not registro
+        and origem_texto == "pdfium"
+        and len(regioes) == 1
+        and not col["texto_visivel"]
+        and any(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs)
+        and any(_sobrepoe((0, 0, W, H), bx) >= 0.99999 for bx in imgs)
+    )
+    base = escala(W, H, 2.0)
+    # o scan com OCR é renderizado ampliado: a página inteira volta à escala de sempre e as figuras dela vão também
+    # num recorte com o detalhe que a página inteira não mostra
+    fator = (
+        (2 * 1568 / max(W, H) if retrato else 1568 / max(W, H))
+        if rota == "pagina"
+        else escala(W, H, DETALHE_ESCALA if so_ocr and not rotacao else 2.0)
+    )
     texto_fora_do_scan = []
     if (
         rota == "pagina"
@@ -1561,16 +1598,6 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         else:
             full = img
             itens = [t for t in itens_pg if not t.text.startswith("[Image:")]
-            # A camada invisível de um scan representa a mesma folha que o recorte. Uma foto
-            # parcial, uma imagem composta de fatias ou um texto digital sobreposto não bastam.
-            so_ocr = (
-                not registro
-                and origem_texto == "pdfium"
-                and len(regioes) == 1
-                and not col["texto_visivel"]
-                and any(tipo == c.FPDF_PAGEOBJ_TEXT for tipo, _ in objs)
-                and any(_sobrepoe((0, 0, W, H), bx) >= 0.99999 for bx in imgs)
-            )
             for j, (tipo, cx) in enumerate(regioes, 1):
                 l, b, r, t = cx
                 m = 0 if id(cx) in recortes_exatos else 6
@@ -1594,6 +1621,12 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     continue
                 tid = f"p{i + 1:03d}-r{j}"
                 recorte = de_pe(full.crop(box), rotacao)  # de pé, como a página é exibida
+                ampliada = None
+                if so_ocr and tipo == "imagem" and fator > base:
+                    from PIL import Image
+
+                    tamanho = tuple(max(1, round(n * base / fator)) for n in recorte.size)
+                    ampliada, recorte = recorte, recorte.resize(tamanho, Image.Resampling.LANCZOS)
                 chave = hashlib.sha256(recorte.tobytes()).hexdigest()
                 if so_ocr and tipo == "imagem":
                     info["ocr_da_imagem"] = cache.get(chave, tid)
@@ -1604,6 +1637,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     continue
                 cache[chave] = tid
                 recorte.save(f"{pasta}/ia/{tid}.png")
+                if ampliada is not None:
+                    _detalhes_do_scan(ampliada, box, col.get("caixas_ocr", []), fator, H, tid, i, pasta, tarefas, info)
                 dentro = [x for x in itens if l - 2 <= x.x <= r + 2 and b - 2 <= x.y <= t + 2]
                 ancora = " ".join(x.text for x in sorted(dentro, key=lambda x: (-x.y, x.x)))
                 if tipo == "tabela":
@@ -1674,6 +1709,34 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 )
 
     return info, (fator, recortar, bool(campos_visuais))
+
+
+DETALHE_ESCALA = 4.0  # escala do scan com OCR: o dobro de pixels da página inteira nas figuras dele
+DETALHE_MARGEM = 16  # px em volta da figura no recorte ampliado
+
+
+def _detalhes_do_scan(ampliada, box, caixas_ocr, fator, H, tid, i, pasta, tarefas, info):
+    """As figuras de uma página escaneada vão também num recorte ampliado, depois da leitura da página inteira, que
+    continua com todos os pixels: as caixas da camada de OCR marcam o que é texto, e o traço fora delas é a figura.
+    Sem caixas, não há como separar texto de figura: nada é ampliado."""
+    from .cobertura_scan import figuras_do_scan
+
+    if not caixas_ocr:
+        return
+    textos = [
+        (l * fator - box[0], (H - t) * fator - box[1], r * fator - box[0], (H - b) * fator - box[1])
+        for l, b, r, t in caixas_ocr
+    ]
+    for k, (l, t, r, b) in enumerate(figuras_do_scan(ampliada, textos, _tique), 1):
+        l, t = max(0, l - DETALHE_MARGEM), max(0, t - DETALHE_MARGEM)
+        r, b = min(ampliada.width, r + DETALHE_MARGEM), min(ampliada.height, b + DETALHE_MARGEM)
+        recorte = ampliada.crop((l, t, r, b))
+        recorte.thumbnail((1568, 1568))
+        did = f"{tid}-d{k}"
+        recorte.save(f"{pasta}/ia/{did}.png")
+        caixa = [(box[0] + l) / fator, H - (box[1] + b) / fator, (box[0] + r) / fator, H - (box[1] + t) / fator]
+        tarefas.append({"id": did, "modo": "imagem", "detalhe": True, "ancora": "", "pagina": i, "caixa": caixa})
+        info.setdefault("detalhes", []).append(did)
 
 
 ANCORA_MAX = 80  # caracteres da linha acima da figura que a montagem procura para pôr a figura depois dela
