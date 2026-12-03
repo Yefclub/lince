@@ -500,6 +500,26 @@ def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
     assert md.index("Desocupação") < md.index("[figura") < md.index("Rendimento")
 
 
+def test_figura_fica_depois_do_ultimo_paragrafo_igual_da_propria_secao(tmp_path):
+    """Dentro da seção da figura, dois parágrafos terminam igual: ela fica depois do último deles, que é o que está
+    logo acima dela, e não entre os dois."""
+    p = tmp_path / "mesma_secao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    _linhas(c, 72, 740, ["Ocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 72, 720, igual, 10, 13)
+    _linhas(c, 72, 670, ["Desocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 72, 650, igual, 10, 13)
+    _linhas(c, 72, 600, igual, 10, 13)
+    _grafico(c, 150, 380, "Taxa trimestral", quadro_interno=False)
+    _linhas(c, 72, 300, ["Rendimento"], 16, fonte="Helvetica-Bold")
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("[figura") > md.rindex("mesmo trimestre.")
+
+
 def test_titulo_curto_a_esquerda_desempata_pela_secao_igual_e_nao_pela_que_contem(tmp_path):
     """O título "Ocupação" está à esquerda do gráfico, sem cruzar a coluna dele, e a seção de antes se chama
     "Ocupação informal": a figura fica na seção cujo título é igual, não na primeira que contém as mesmas palavras."""

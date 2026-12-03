@@ -469,12 +469,16 @@ def montar(pasta, respostas, pendentes=None):
             for trecho in dict.fromkeys((duas, r["depois_de"], r["depois_de"][:25])):
                 if achados := [k for k, b in enumerate(limpos) if trecho and trecho in b]:
                     alvo = achados[-1]
-                    # parágrafos que terminam igual: o primeiro depois do título da seção da figura
+                    # parágrafos que terminam igual: o último da seção da figura (do título dela ao título seguinte)
                     secao = next(
                         (k for k, b in enumerate(limpos) if r.get("secao") and _titulo_igual(b, r["secao"])), None
                     )
                     if len(achados) > 1 and secao is not None:
-                        alvo = next((k for k in achados if k >= secao), alvo)
+                        seguinte = next(
+                            (k for k in range(secao + 1, len(limpos)) if re.match(r"#{1,6} ", limpos[k])), len(limpos)
+                        )
+                        dela = [k for k in achados if secao <= k < seguinte]
+                        alvo = dela[-1] if dela else next((k for k in achados if k >= secao), alvo)
                     break
             inserir.setdefault(alvo, []).append(bloco_ia(r["tarefa"], "figura"))
         paginas.append((cab, limpos, inserir))
