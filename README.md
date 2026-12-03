@@ -30,13 +30,14 @@ r.estrutura         # páginas, slides, abas (e quais são ocultas), seções co
 | Gráfico nativo de PPTX/XLSX | Tipo, título e séries lidos do arquivo |
 | Fluxograma de formas no PPTX e no ODP | Mermaid com as setas e os rótulos (Sim/Não), sem IA |
 | Tabela do PPT binário | Linhas e colunas pela posição das células no slide, sem IA |
-| Imagem, gráfico vetorial, diagrama | Recorte lido pela IA, com o texto nativo do trecho como âncora |
+| Imagem, gráfico vetorial, diagrama | Recorte lido pela IA, com o texto nativo do trecho como âncora e o título da seção acima dele |
 | Títulos e legendas que são imagem | Agrupados numa folha numerada: uma chamada lê vários |
 | Tabela com grade desenhada no PDF | Células pelas linhas da própria tabela (mescladas em HTML), sem IA |
 | Tabela nativa com estrutura duvidosa | Recorte da tabela lido pela IA, com os valores nativos como âncora |
 | Campo de formulário (AcroForm) | Valor do campo com o rótulo impresso ao lado dele, sem IA |
 | Fórmula escrita como texto no PDF | Recorte do bloco de fórmulas → LaTeX |
-| Página escaneada ou com texto corrompido | Página lida pela IA (dividida em duas quando densa) |
+| Página escaneada ou com texto corrompido | Página lida pela IA (dividida em duas quando densa); no scan com camada de OCR, cada figura vai também num recorte com o dobro de pixels |
+| Mapas de detalhe lado a lado em volta de um mapa grande | Um recorte por painel, cada um com o título dele |
 | GIF e WebP animados | Quadros em ordem, com origem nas tarefas e limites de extração. JPEG respeita a orientação EXIF antes dos recortes. |
 | TIFF multipágina | Cada página segue em ordem, com origem nos recortes. Se a contagem for interrompida por prazo, teto ou diretório ilegível, a cobertura informa até onde o leitor chegou e registra a pendência |
 | Imagem avulsa alta | Fatiada para não ser reduzida até ficar ilegível |
@@ -409,11 +410,11 @@ leitura falha com `lince.FormatoNaoSuportado`.
 | Tipo | Extensões | Leitura |
 | --- | --- | --- |
 | PDF | `.pdf` | Nativo, escaneado ou misto, roteado por página |
-| Word e texto rico | `.docx` `.docm` `.doc` `.odt` `.rtf` `.epub` | Texto, tabelas e imagens; texto oculto do `.docx` vai para os alertas |
-| Apresentação | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` `.pot` `.odp` | Slides, notas, tabelas e gráficos com os dados |
-| Planilha | `.xlsx` `.xlsm` `.xlsb` `.xls` `.ods` `.csv` `.tsv` | Abas como tabelas; CSV e TSV com separador e codificação detectados |
+| Word e texto rico | `.docx` `.docm` `.doc` `.odt` `.rtf` `.epub` | Texto, tabelas e imagens; texto oculto do `.docx` vai para os alertas; títulos do EPUB pelo sumário do livro |
+| Apresentação | `.pptx` `.pptm` `.ppsx` `.ppsm` `.ppt` `.pps` `.pot` `.odp` | Slides, notas, tabelas, gráficos com os dados e fluxogramas de formas e conectores em Mermaid |
+| Planilha | `.xlsx` `.xlsm` `.xlsb` `.xls` `.ods` `.csv` `.tsv` | Abas como tabelas e gráficos com os valores das séries; CSV e TSV com separador e codificação detectados |
 | Imagem | `.png` `.jpg` `.jpeg` `.webp` `.tif` `.tiff` `.bmp` `.gif` | Pelo modelo de visão |
-| Página da web | `.html` `.htm` | Títulos, listas, tabelas e links; imagem embutida (`data:`) e desenho SVG lidos pela IA, imagem externa nunca baixada; texto escondido pela própria tag vai para os alertas |
+| Página da web | `.html` `.htm` | Títulos, listas, tabelas e links; imagem embutida (`data:`) e desenho SVG lidos pela IA, imagem externa nunca baixada; texto escondido pela própria tag ou pela folha `<style>` da página vai para os alertas |
 | Desenho vetorial | `.svg` | Desenhado (resvg) e lido pela IA; o texto do desenho fica no corpo e título e descrição vão para as propriedades. Referência a arquivo local ou endereço externo nunca entra no desenho |
 | Texto | `.txt` `.md` `.json` `.yaml` `.yml` `.xml` `.tex` | Como está |
 
