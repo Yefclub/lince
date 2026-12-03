@@ -1327,7 +1327,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             regioes.append(("tabela", caixa))
     papeis = col.get("papeis", {})
     imagens = [g for tp, g in regioes if tp == "imagem"]
-    recortes_exatos, vista_inteira = set(), set()
+    recortes_exatos, vista_inteira, fotos_do_painel = set(), set(), {}
     panorama = paineis_panorama(objs, W, H, itens_pg, papeis, imagens, _tique)
     if not panorama:
         caminhos_visiveis = col.get("caminhos_visiveis")
@@ -1353,13 +1353,13 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             vistas = _fora_das_fotos(objetos_figuras, papeis, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
             vista_inteira.update(id(d) for d, incerta in vistas if incerta)
             figuras = [*figuras, *((d, d, False) for d, _ in vistas)]
-            # a foto pequena dentro de um painel vai na leitura dele
-            dentro = {id(f) for f in fotos if any(_sobrepoe(f, d) > 0.9 for d, _ in vistas)}
-            regioes = [(tp, rr) for tp, rr in regioes if id(rr) not in dentro]
+            # a foto pequena dentro de um painel vai na leitura dele, se o painel ficar como figura
+            fotos_do_painel = {id(d): [id(f) for f in fotos if _sobrepoe(f, d) > 0.9] for d, _ in vistas}
             break
     for g, desenho, figura_identificada in figuras:
         _tique()
-        if any(_sobrepoe(g, rr) > 0.5 for tp, rr in regioes if tp == "imagem"):
+        fotos_dentro = fotos_do_painel.get(id(desenho), ())
+        if any(_sobrepoe(g, rr) > 0.5 for tp, rr in regioes if tp == "imagem" and id(rr) not in fotos_dentro):
             continue
         if not figura_identificada and parte_de_tabela(g, [rr for tp, rr in regioes if tp == "tabela"]):
             continue
@@ -1377,6 +1377,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         )
         if not figura_identificada and dentro and sum(w in palavras_tabela for w in dentro) / len(dentro) > 0.6:
             continue
+        if fotos_dentro:
+            regioes = [(tp, rr) for tp, rr in regioes if id(rr) not in fotos_dentro]
         regioes.append(("desenho", desenho))
     # Quando a tabela nativa contém rótulos do gráfico, só a estrutura tabular sai do texto.
     for k, tb in enumerate(tabelas):

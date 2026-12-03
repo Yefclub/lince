@@ -562,6 +562,35 @@ def test_mapas_de_detalhe_em_volta_da_foto_viram_um_recorte_por_painel(tmp_path)
         assert "painéis lado a lado" not in t.instrucao
 
 
+def test_foto_dentro_de_painel_que_nao_vira_figura_continua_lida(tmp_path):
+    """A foto pequena dentro de um painel vai na leitura dele; se o painel não fica como figura (aqui, as palavras dele
+    são as da tabela da página), a foto volta a ser lida sozinha em vez de sumir."""
+    p = tmp_path / "mapa.pdf"
+    c = canvas.Canvas(str(p), pagesize=(792, 1224))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
+    c.setStrokeColorRGB(0.4, 0.4, 0.4)
+    c.lines([(60, 120, 400, 1000), (400, 1000, 700, 140)])  # o desenho de página inteira em volta do mapa
+    c.lines([(30, 990, 150, 1080), (150, 1080, 274, 1000), (90, 985, 210, 1110)])  # o painel de detalhe
+    foto = io.BytesIO()
+    Image.effect_noise((100, 70), 60).convert("RGB").save(foto, "PNG")
+    c.drawImage(ImageReader(foto), 170, 1010, 100, 70)  # a foto dentro do painel
+    c.setFillColorRGB(0, 0, 0)
+    _linhas(c, 36, 1121, ["Fonte Velha"], 11, fonte="Helvetica-Bold")
+    _linhas(c, 160, 1000, ["Centro de visitantes", "0 0,5 km"], 7)
+    linhas = [("Local", "Centro", "Distância"), ("Fonte Velha", "de visitantes", "0,5 km"), ("Lago", "Fonte", "1 km")]
+    for r, linha in enumerate([*linhas, ("Velha", "Centro", "2 km")]):
+        for k, texto in enumerate(linha):
+            c.drawString(450 + 100 * k, 140 - 14 * r, texto)
+    c.save()
+
+    tarefas = Leitor().preparar(p).tarefas
+
+    assert not [t for t in tarefas if t.tipo == "desenho"]
+    assert sorted(t.caixa[0] > 100 for t in tarefas if t.tipo == "imagem") == [False, True]  # o mapa e a foto
+
+
 def test_painel_sem_texto_leva_a_faixa_inteira_avisada(tmp_path):
     """Sem texto num dos painéis, a divisão não se confirma: a faixa vai inteira e a leitura é avisada."""
     p = tmp_path / "mapa.pdf"
