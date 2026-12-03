@@ -728,3 +728,33 @@ def test_aba_inativa_e_sanfona_fechada_que_um_controle_abre_ficam_no_corpo(tmp_p
     assert "Plano completo: R$ 50." in r.markdown
     assert "Envie um e-mail ao suporte em até 7 dias." in r.markdown
     assert "ESCONDIDO" not in r.markdown
+
+
+def test_texto_que_um_link_vazio_abre_fica_no_corpo_e_registrado(tmp_path):
+    """Um link "#id" vazio basta para o elemento escondido pela folha ficar no corpo: o texto dele não passa em
+    silêncio, vai também para texto_oculto_removido com a técnica dizendo que ficou no texto."""
+    r = _ler_html(
+        tmp_path,
+        "<p>Pedido 42.</p><a href='#x'></a><div id='x' class='z'>Prazo de entrega alterado para 90 dias.</div>"
+        '<div class="z" id="y">ESCONDIDO</div>',
+        "<style>.z{display:none}</style>",
+    )
+
+    assert "Prazo de entrega alterado para 90 dias." in r.markdown
+    ocultos = r.metadados["texto_oculto_removido"]
+    assert any(
+        "aberto por controle" in " ".join(o["tecnicas"]) and "Prazo de entrega alterado" in o["texto"] for o in ocultos
+    )
+    assert "ESCONDIDO" not in r.markdown
+
+
+def test_aba_ativa_que_a_folha_mostra_nao_vira_texto_oculto(tmp_path):
+    """A aba ativa, que a folha mostra, não é registrada como escondida só por ter um controle."""
+    r = _ler_html(
+        tmp_path,
+        '<a href="#a">A</a><div class="tab-content"><div class="tab-pane active" id="a">Aba visível.</div></div>',
+        "<style>.tab-content>.tab-pane{display:none} .tab-content>.active{display:block}</style>",
+    )
+
+    assert "Aba visível." in r.markdown
+    assert "texto_oculto_removido" not in r.metadados

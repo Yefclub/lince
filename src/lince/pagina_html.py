@@ -677,11 +677,20 @@ def _folha(raiz, ilegiveis) -> dict:
         return {}
     # a aba inativa e a sanfona fechada que a folha esconde e um controle da página abre (o link "#id", o alvo do
     # botão): a pessoa chega a ver, como o <details> fechado, então o display e a visibility da folha não as tiram
-    alcancaveis = _abertos_por_controle(raiz)
+    # Mas um controle pode ser um link vazio que ninguém vê: o texto fica no corpo e também em texto_oculto, com a
+    # técnica dizendo que ele ficou, para não passar em silêncio (veja `_tirar_oculto`)
+    alcancaveis, abertos = _abertos_por_controle(raiz), {}
     for chave, (el, declaracoes) in list(saida.items()):
         if el.get("id") in alcancaveis:
             saida[chave] = (el, [d for d in declaracoes if d[3] not in ("display", "visibility")])
+            abertos[chave] = (el, declaracoes)
+    if abertos:
+        saida[_ABERTOS] = abertos
     return saida
+
+
+_ABERTOS = "abertos"  # na folha: {id: (elemento, declarações da folha)} do que um controle abre
+_ABERTO_POR_CONTROLE = "escondido pela folha e aberto por controle da página (mantido no texto)"
 
 
 def _abertos_por_controle(raiz) -> set:
@@ -731,6 +740,14 @@ def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
             if ilegiveis is not None and aviso not in ilegiveis:
                 ilegiveis.append(aviso)
         tecnica = None
+        if (aberto := (folha or {}).get(_ABERTOS, {}).get(id(el))) and aberto[0] is el:
+            try:
+                fechado = _efetivas(el, em_svg, px, raiz_px, aberto[1])
+            except ValueError:
+                fechado = {}
+            if fechado.get("display") == "none" or fechado.get("visibility") == "esconde":
+                if conteudo := " ".join(el.text_content().split()):
+                    ocultos.append((_ABERTO_POR_CONTROLE, conteudo))
         if el.get("hidden") is not None and not em_svg and efetivas.get("display") != "outro":
             tecnica = "atributo hidden"  # display do autor vence o hidden; revert volta a ele; no SVG não vale
         elif (
