@@ -1,6 +1,7 @@
 """Limites de figuras vetoriais a partir dos caminhos e do texto posicionado do PDF."""
 
 import ctypes
+import itertools
 import re
 from collections import defaultdict
 from math import ceil, floor
@@ -567,13 +568,15 @@ def paineis_lado_a_lado(caixas, faixa, itens):
     objeto passa de um painel para o outro. Devolve as faixas de x de cada painel, [] quando não há divisa e None
     quando a divisão é incerta: um painel sem texto (título, escala) ou painéis demais."""
     l, r = int(faixa[0]), int(faixa[2]) + 1
-    cobre = [0] * (r - l + 1)
+    entra = [0] * (r - l + 2)  # quantos objetos começam (+1) e terminam (-1) em cada x: O(objetos + largura)
     for g in caixas:
         a, b = g[0] + PAINEL_FOLGA, g[2] - PAINEL_FOLGA
         if b <= a:
             a = b = (g[0] + g[2]) / 2
-        for x in range(max(l, int(a)), min(r, int(b)) + 1):
-            cobre[x - l] += 1
+        if (de := max(l, int(a))) <= (ate := min(r, int(b))):
+            entra[de - l] += 1
+            entra[ate - l + 1] -= 1
+    cobre = list(itertools.accumulate(entra[:-1]))
     trechos, inicio = [], None
     for k, v in enumerate([*cobre, 0]):
         if v and inicio is None:

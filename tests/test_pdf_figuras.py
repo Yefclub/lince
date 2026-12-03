@@ -249,3 +249,22 @@ def test_moldura_com_titulo_nao_adota_titulo_da_moldura_de_baixo(tmp_path):
     caixas = _desenhos(caminho)
     cima = next(cx for cx in caixas if _cobre(cx, 88, 673))
     assert len(caixas) == 2 and not _cobre(cima, 91, 498)
+
+
+def test_divisao_em_paineis_custa_linear_em_objetos_e_largura():
+    """20 mil objetos numa faixa de 14.400 pt: cada objeto marca o começo e o fim, não cada ponto da largura (eram
+    segundos sem interrupção). A divisão continua a mesma."""
+    import time
+    from types import SimpleNamespace
+
+    from lince.pdf_figuras import paineis_lado_a_lado
+
+    caixas = [[k % 4000, 0, k % 4000 + 3000, 10] for k in range(10_000)]  # objetos largos: 3 mil pt cada
+    caixas += [[7400 + k % 4000, 0, 7400 + k % 4000 + 3000, 10] for k in range(10_000)]
+    itens = [SimpleNamespace(x=x, y=5, width=20, text="Título") for x in (3000, 10000)]
+    inicio = time.perf_counter()
+
+    paineis = paineis_lado_a_lado(caixas, [0, 0, 14400, 10], itens)
+
+    assert time.perf_counter() - inicio < 1
+    assert [round(a) for a, _ in paineis] == [0, 7200]
