@@ -211,6 +211,12 @@ def _texto_do_bloco(bloco):
     return " ".join(bloco.split())
 
 
+def _titulo_igual(bloco, titulo):
+    """O bloco é o título (com ou sem # e **), não um texto que só contém as mesmas letras ("Desocupação" não é a
+    seção "Ocupação")."""
+    return re.sub(r"\*\*", "", _texto_do_bloco(bloco)).strip() == " ".join(titulo.split())
+
+
 def _cobre_tabela(nativo, visual):
     """Confere as linhas por célula e as notas por parágrafo antes de trocar a âncora nativa."""
     if max(len(nativo), len(visual)) > 128_000:
@@ -462,7 +468,9 @@ def montar(pasta, respostas, pendentes=None):
                 if achados := [k for k, b in enumerate(limpos) if trecho and trecho in b]:
                     alvo = achados[-1]
                     # parágrafos que terminam igual: o primeiro depois do título da seção da figura
-                    secao = next((k for k, b in enumerate(limpos) if r.get("secao") and r["secao"] in b), None)
+                    secao = next(
+                        (k for k, b in enumerate(limpos) if r.get("secao") and _titulo_igual(b, r["secao"])), None
+                    )
                     if len(achados) > 1 and secao is not None:
                         alvo = next((k for k in achados if k >= secao), alvo)
                     break

@@ -1794,7 +1794,7 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
     """O título da seção logo acima de um desenho, na coluna dele: o recorte não leva a prosa entre os dois, e sem o
     título o modelo não sabe de que é o gráfico. Para em outra figura no caminho, que tem o próprio título; o
     cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título. `secao`: o título da
-    seção a qualquer distância e onde quer que comece, só para desempatar o lugar da figura no texto."""
+    seção a qualquer distância, em qualquer coluna, só para desempatar o lugar da figura no texto."""
     l, _, r, t = caixa
     if not itens:
         return ""
@@ -1807,7 +1807,8 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
             corpo = tamanho
             break
     linhas = sorted(
-        (x for x in itens if x.y >= t and x.x < r and x.x + x.width > l and x.text.strip()), key=lambda x: x.y
+        (x for x in itens if x.y >= t and (secao or (x.x < r and x.x + x.width > l)) and x.text.strip()),
+        key=lambda x: x.y,
     )
     for x in linhas:
         if (x.y - t > TITULO_DISTANCIA and not secao) or x.y + x.height > (1 - BORDA) * H:
@@ -1817,6 +1818,14 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
         if x.font_size < corpo * TITULO_TAMANHO:
             continue
         mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
+        if secao:  # sem a coluna, a linha é só o trecho emendado ao título, não o texto da outra coluna ao lado
+            k = mesma.index(x)
+            ini = fim = k
+            while ini and mesma[ini].x - (mesma[ini - 1].x + mesma[ini - 1].width) < x.font_size:
+                ini -= 1
+            while fim + 1 < len(mesma) and mesma[fim + 1].x - (mesma[fim].x + mesma[fim].width) < x.font_size:
+                fim += 1
+            mesma = mesma[ini : fim + 1]
         texto = " ".join(y.text.strip() for y in mesma)
         if (
             not (secao or l - 20 <= mesma[0].x <= (l + r) / 2)

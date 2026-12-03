@@ -1,6 +1,7 @@
 """Leiautes de boletim: fundos de seção que não são figura e colunas lado a lado lidas uma de cada vez."""
 
 import io
+import re
 
 from PIL import Image
 from reportlab.lib.utils import ImageReader
@@ -497,6 +498,25 @@ def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
     md = Leitor().ler(p).markdown
 
     assert md.index("Desocupação") < md.index("[figura") < md.index("Rendimento")
+
+
+def test_titulo_curto_a_esquerda_desempata_pela_secao_igual_e_nao_pela_que_contem(tmp_path):
+    """O título "Ocupação" está à esquerda do gráfico, sem cruzar a coluna dele, e a seção de antes se chama
+    "Ocupação informal": a figura fica na seção cujo título é igual, não na primeira que contém as mesmas palavras."""
+    p = tmp_path / "contem.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Ocupação informal", 740), ("Ocupação", 560), ("Rendimento", 180))):
+        _linhas(c, 72, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 72, topo - 20, igual, 10, 13)
+        if k == 1:
+            _grafico(c, 220, topo - 330, "Taxa trimestral", quadro_interno=False)
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    secao = re.search(r"^\W*Ocupação\W*$", md, re.M).start()
+    assert secao < md.index("[figura") < md.index("Rendimento")
 
 
 def _mapa_com_detalhes(caminho, rotulos):
