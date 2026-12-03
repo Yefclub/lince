@@ -293,7 +293,7 @@ _CHART_BOF, _TEXT, _SERIESTEXT, _OBJECTLINK, _SERIES, _BEGIN, _END = (
 )
 _TIPOS_XLS = {0x1017: "barras", 0x1018: "linhas", 0x1019: "pizza", 0x101A: "área", 0x101B: "dispersão",
               0x103E: "radar", 0x103F: "superfície", 0x1040: "radar"}  # fmt: skip
-_BRAI, _EXTERNSHEET = 0x1051, 0x0017
+_BRAI = 0x1051
 _PTG_REF3D, _PTG_AREA3D = {0x3A, 0x5A, 0x7A}, {0x3B, 0x5B, 0x7B}
 
 
@@ -325,14 +325,10 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
         return [], None  # só BIFF8: o Excel 5/95 grava gráfico de outro jeito
     saida, atual, profundidade, blocos, anterior, pendente = [], None, 0, [], None, None
     estados, aberta, na_oculta, fim = {}, False, False, 0  # estados: início de cada aba (BOUNDSHEET.lbPlyPos) → hsState
-    abas_xti = []  # EXTERNSHEET: índice da referência 3D → aba
     for tipo, d in _registros(b, 0, Orcamento(len(b))):
         inicio, fim = fim, fim + 4 + len(d)
         if tipo == _FILEPASS:
             return saida, None  # protegida por senha: o resto é cifrado
-        if tipo == _EXTERNSHEET and atual is None and len(d) >= 2 and not abas_xti:
-            quantos = struct.unpack_from("<H", d, 0)[0]
-            abas_xti = [struct.unpack_from("<H", d, 2 + 6 * k + 2)[0] for k in range(min(quantos, (len(d) - 2) // 6))]
         if tipo == _BOUNDSHEET and len(d) >= 5:
             if (onde := struct.unpack_from("<I", d, 0)[0]) in estados:
                 raise ValueError("duas abas no mesmo lugar do arquivo")  # não dá para saber de qual é cada gráfico
@@ -346,7 +342,7 @@ def graficos_xls(o, teto) -> tuple[list[dict], str | None]:
                 # a folha de gráfico é uma aba; o gráfico embutido é da aba em que está. Trecho que nenhuma aba aponta
                 # o Excel não mostra: conta como oculto
                 oculto = bool(estados[inicio]) if inicio in estados else (na_oculta if aberta else True)
-                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto, "dados": [], "abas": abas_xti}
+                atual = {"tipo": "", "titulo": "", "series": [], "oculto": oculto, "dados": []}
                 profundidade, blocos, pendente = 0, [], None
             else:
                 aberta, na_oculta = True, bool(estados.get(inicio, 1)) if inicio else False  # o primeiro é o livro

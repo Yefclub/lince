@@ -1060,18 +1060,23 @@ def _sem_texto_dobrado(md, itens):
     """O rótulo desenhado duas vezes quase no mesmo lugar (a sombra ou o negrito falso de um gráfico exportado) sai
     uma vez só: o extrator emenda as duas cópias ("1.251.25", "dieselmonthly retail diesel"), e o número emendado
     vai errado para o texto e para a leitura do gráfico. Só junta no texto as cópias que os itens provam, uma
-    emenda por cópia."""
+    emenda por cópia, e só quando o texto tem exatamente as emendas provadas (um "2020" da prosa, ao lado do "20"
+    dobrado do gráfico, deixa tudo como está)."""
     por_texto = defaultdict(list)
     for x in itens:
         if (texto := x.text.strip()) and not x.text.startswith("[Image:"):
             por_texto[texto].append(x)
     copias, dobras = set(), Counter()
     for texto, grupo in por_texto.items():
+        grupo.sort(key=lambda x: x.x)
         for k, a in enumerate(grupo):
             if id(a) in copias:
                 continue
             for b in grupo[k + 1 :]:
+                _tique()
                 tamanho = max(a.font_size, b.font_size, 1)
+                if b.x - a.x > DOBRADO_X * tamanho:
+                    break
                 if (
                     id(b) not in copias
                     and abs(a.x - b.x) <= DOBRADO_X * tamanho
@@ -1085,7 +1090,8 @@ def _sem_texto_dobrado(md, itens):
         t = re.escape(texto)
         # a dupla começa ou termina numa fronteira; do outro lado, o extrator pode ter emendado o vizinho
         padrao = rf"(?<![^\s*]){t} ?{t}(?![^\s*])" if len(texto) < 2 else rf"(?<![^\s*]){t} ?{t}|{t} ?{t}(?![^\s*])"
-        md = re.sub(padrao, lambda m, texto=texto: texto, md, count=n)
+        if len(re.findall(padrao, md)) == n:
+            md = re.sub(padrao, lambda m, texto=texto: texto, md)
     return md, [x for x in itens if id(x) not in copias]
 
 

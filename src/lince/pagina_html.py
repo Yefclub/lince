@@ -23,6 +23,7 @@ import binascii
 import io
 import re
 import secrets
+from collections import defaultdict
 
 import html_to_markdown
 import tinycss2
@@ -395,28 +396,133 @@ def _efetivas(el, em_svg, pai_px, raiz_px, da_folha=()) -> dict:
 
 FOLHA_REGRAS_MAX = 5000  # regras da folha <style> com propriedade que esconde, avaliadas por documento
 FOLHA_ELEMENTOS_MAX = 200_000  # elementos selecionados por essas regras, somados: acima disso a folha não é conferida
+# Trabalho do casamento dos seletores, em elementos visitados: cada parte de um seletor confere os candidatos (pelo id,
+# classe ou tag dela; mais os irmãos de cada um no :nth-child), e cada combinador sobe pelos pais ou irmãos. Uma página
+# grande da Wikipédia com o Bootstrap 3 e o 5 inteiros embutidos gasta menos de 1 milhão; a hostil (milhares de níveis
+# aninhados e regras "x div div div") passaria de bilhões e prenderia o worker. Passou dele, a folha inteira fica
+# registrada como não conferida.
+FOLHA_TRABALHO_MAX = 3_000_000
 _DINAMICAS = re.compile(  # estado que a página aberta não tem
     r":(hover|focus|focus-within|focus-visible|active|visited|target|checked|invalid)\b", re.I
 )
-_SO_IMPRESSAO = re.compile(r"\s*(only\s+)?(print|speech)\s*", re.I)
+# A página é lida como aberta numa tela de computador: a @media vale ou não para ela. A condição que não dá para
+# avaliar (outra propriedade, "or", "not" dentro da condição) fica registrada, e as regras dela não entram.
+_TELA_NOMINAL = {"width": 1280, "height": 800, "device-width": 1280, "device-height": 800}
+_TELA_ESTADO = {"orientation": "landscape", "prefers-color-scheme": "light", "hover": "hover", "any-hover": "hover",
+                "pointer": "fine", "any-pointer": "fine", "prefers-reduced-motion": "no-preference"}  # fmt: skip
+_TIPOS_DE_MIDIA = {"all", "screen", "print", "speech", "tv", "handheld", "projection", "tty", "braille", "embossed",
+                   "aural"}  # fmt: skip
+_SEM_REGRAS_DE_ELEMENTO = {"font-face", "page", "counter-style", "property", "font-feature-values",
+                           "font-palette-values", "starting-style", "view-transition", "position-try", "viewport",
+                           "-ms-viewport"}  # fmt: skip
+_COMPARA = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, ">=": lambda a, b: a >= b,
+            "=": lambda a, b: a == b}  # fmt: skip
+
+
+def _comprimento(valor):
+    """Valor em px de um comprimento da consulta de mídia (px, em, rem; em e rem com a fonte padrão), ou None."""
+    if valor in _TELA_NOMINAL:
+        return _TELA_NOMINAL[valor]
+    m = re.fullmatch(r"(-?\d*\.?\d+)(px|em|rem)?", valor)
+    if not m or (m[2] is None and float(m[1])):
+        return None
+    return float(m[1]) * (16 if m[2] in ("em", "rem") else 1)
+
+
+def _densidade(valor, sem_unidade):
+    """Pixels por px de uma resolução (dppx, x, dpi, dpcm; número sem unidade na razão de pixels), ou None."""
+    m = re.fullmatch(r"(\d*\.?\d+)(dppx|x|dpi|dpcm)?", valor)
+    if not m or (m[2] is None and not sem_unidade):
+        return None
+    return float(m[1]) / {"dpi": 96, "dpcm": 96 / 2.54}.get(m[2], 1)
+
+
+def _condicao_de_midia(c):
+    """A condição entre parênteses de uma consulta de mídia vale na tela nominal? None quando não dá para dizer."""
+    if m := re.fullmatch(r"(?:-webkit-)?(min-|max-)?([a-z-]+)\s*:\s*(.+)", c):
+        prefixo, nome, valor = m[1], m[2], m[3].strip()
+        if nome in ("resolution", "device-pixel-ratio"):  # tela comum, 1 pixel por px
+            if (dppx := _densidade(valor, nome == "device-pixel-ratio")) is None:
+                return None
+            return _COMPARA[{"min-": ">=", "max-": "<="}.get(prefixo, "=")](1, dppx)
+        if nome in _TELA_NOMINAL:
+            if (px := _comprimento(valor)) is None:
+                return None
+            return _COMPARA[{"min-": ">=", "max-": "<="}.get(prefixo, "=")](_TELA_NOMINAL[nome], px)
+        return valor == _TELA_ESTADO[nome] if prefixo is None and nome in _TELA_ESTADO else None
+    if c in _TELA_NOMINAL or c in _TELA_ESTADO or c == "color":
+        return True  # "(hover)", "(color)": a tela tem
+    partes = re.split(r"\s*(<=|>=|<|>|=)\s*", c)  # (width >= 600px), (400px < width <= 900px)
+    if len(partes) not in (3, 5) or not any(p in _TELA_NOMINAL for p in partes[::2]):
+        return None
+    valores = [_comprimento(p) for p in partes[::2]]
+    if None in valores:
+        return None
+    return all(_COMPARA[op](valores[k], valores[k + 1]) for k, op in enumerate(partes[1::2]))
+
+
+def _midia_vale(texto):
+    """A lista de consultas de mídia ("screen and (max-width: 600px), print") vale na tela nominal? None quando alguma
+    consulta não dá para avaliar."""
+    texto = " ".join(texto.lower().split())
+    if not texto:
+        return True
+    vale = False
+    for consulta in texto.split(","):
+        partes, negar, resultado = re.split(r"\s+and\s+", consulta.strip()), False, True
+        if not partes[0].startswith("("):
+            m = re.fullmatch(r"(?:(not|only)\s+)?([a-z-]+)", partes[0])
+            if not m or m[2] not in _TIPOS_DE_MIDIA:
+                return None
+            negar, resultado, partes = m[1] == "not", m[2] in ("all", "screen"), partes[1:]
+        for p in partes:
+            if not (p.startswith("(") and p.endswith(")")) or re.search(r"[()]| or |^not ", p[1:-1]):
+                return None
+            if (cond := _condicao_de_midia(p[1:-1].strip())) is None:
+                return None
+            resultado = resultado and cond
+        vale = vale or (resultado != negar)
+    return vale
+
+
+class _FolhaCara(Exception):
+    """O casamento dos seletores passou de FOLHA_TRABALHO_MAX."""
 
 
 def _folha(raiz, ilegiveis) -> dict:
-    """As declarações da folha <style> (fora do SVG e das mídias de impressão) que podem esconder texto, por
-    elemento selecionado: id(elemento) -> (elemento, [(importante, especificidade, ordem, nome, tokens)]). O seletor
-    vira XPath pelo cssselect. O estado dinâmico (:hover, :focus...) e o pseudo-elemento não valem para o texto da
-    página como aberta; o seletor que o cssselect não traduz fica registrado. Acima dos tetos, a folha inteira fica
-    registrada como não conferida, em vez de pela metade."""
+    """As declarações da folha <style> (fora do SVG e das mídias que não valem na tela) que podem esconder texto, por
+    elemento selecionado: id(elemento) -> (elemento, [(importante, especificidade, ordem, nome, tokens)]). Cada parte
+    do seletor (o composto entre combinadores) vira XPath pelo cssselect, conferido nos candidatos pelo id, classe ou
+    tag; os combinadores são conferidos da direita para a esquerda, subindo pelos pais e irmãos, com o trabalho
+    contado. O estado dinâmico (:hover, :focus...) e o pseudo-elemento não valem para o texto da página como aberta;
+    o seletor que o cssselect não traduz, e a regra dentro de condição que não dá para avaliar, ficam registrados.
+    Acima dos tetos, a folha inteira fica registrada como não conferida, em vez de pela metade."""
     import cssselect
+    from cssselect.parser import Class, CombinedSelector, Element, Hash, Selector
 
-    regras, ordem = [], 0
+    regras, ordem, avisos = [], 0, []
+
+    def avisar(texto):
+        if texto not in avisos:
+            avisos.append(texto)
 
     def percorrer(conteudo):
         nonlocal ordem
         for r in conteudo:
-            if r.type == "at-rule" and r.lower_at_keyword == "media" and r.content is not None:
-                if not _SO_IMPRESSAO.fullmatch(tinycss2.serialize(r.prelude)):  # impressão não vale na tela
+            if r.type == "at-rule" and r.content is not None:
+                nome, condicao = r.lower_at_keyword, tinycss2.serialize(r.prelude).strip()
+                if nome == "media":
+                    vale = _midia_vale(condicao)
+                elif nome == "layer":
+                    vale = True
+                elif nome == "supports":  # o recurso perguntado existe; a negação, não dá para dizer
+                    vale = None if re.search(r"\bnot\b", condicao, re.I) else True
+                else:
+                    vale = False if nome in _SEM_REGRAS_DE_ELEMENTO or nome.endswith("keyframes") else None
+                if vale:
                     percorrer(tinycss2.parse_rule_list(r.content, skip_comments=True, skip_whitespace=True))
+                elif vale is None:
+                    avisar(f"html: regras de estilo em @{nome} {condicao[:60]} não avaliadas")
                 continue
             if r.type != "qualified-rule":
                 continue
@@ -431,36 +537,133 @@ def _folha(raiz, ilegiveis) -> dict:
             ordem += 1
 
     for estilo in raiz.iter("style"):
-        if next(estilo.iterancestors("svg"), None) is not None or _SO_IMPRESSAO.fullmatch(estilo.get("media") or "x"):
-            continue  # o CSS do SVG é do desenho; o de impressão não vale na tela
+        if next(estilo.iterancestors("svg"), None) is not None:
+            continue  # o CSS do SVG é do desenho
+        if not (vale := _midia_vale(estilo.get("media") or "")):
+            if vale is None:
+                avisar(f'html: <style media="{(estilo.get("media") or "")[:60]}"> não avaliado')
+            continue
         percorrer(tinycss2.parse_stylesheet(estilo.text or "", skip_comments=True, skip_whitespace=True))
+    ilegiveis.extend(avisos)
     if len(regras) > FOLHA_REGRAS_MAX:
         ilegiveis.append(f"html: folha de estilo com mais de {FOLHA_REGRAS_MAX} regras que escondem: não conferida")
         return {}
-    tradutor, saida, selecionados = cssselect.HTMLTranslator(), {}, 0
-    for texto, decl, ordem in regras:
-        try:
-            seletores = cssselect.parse(texto)
-        except cssselect.SelectorError:
-            ilegiveis.append(f"html: seletor de estilo não avaliado: {texto[:80]}")
-            continue
-        for seletor in seletores:
-            if _DINAMICAS.search(texto) or seletor.pseudo_element:
-                continue
+    if not regras:
+        return {}
+    # cada parte do seletor confere só os candidatos pelo id, pela classe ou pela tag que ela exige: o XPath dela na
+    # página inteira, regra por regra, levaria segundos numa página grande com um framework de CSS inteiro
+    todos, por_id, por_classe, por_tag = [], defaultdict(list), defaultdict(list), defaultdict(list)
+    for el in raiz.iter():
+        if isinstance(el.tag, str):
+            todos.append(el)
+            por_tag[el.tag.lower()].append(el)
+            if (ident := el.get("id")) is not None:
+                por_id[ident].append(el)
+            for c in set((el.get("class") or "").split()):
+                por_classe[c].append(el)
+    tradutor, saida, selecionados, gasto, casados = cssselect.HTMLTranslator(), {}, 0, len(todos), {}
+
+    def gastar(n):
+        nonlocal gasto
+        gasto += n
+        if gasto > FOLHA_TRABALHO_MAX:
+            raise _FolhaCara
+
+    def casam(composto):
+        """Os elementos que o composto seleciona sozinho, ou None se o XPath dele percorre subárvores (:has com
+        descendente), de custo sem teto conhecido."""
+        xpath = tradutor.selector_to_xpath(Selector(composto), prefix="self::")
+        if xpath not in casados:
+            if re.search(r"descendant|ancestor", xpath):
+                casados[xpath] = None
+            else:
+                listas, no = [], composto
+                while no is not None and not isinstance(no, Element):
+                    if isinstance(no, Hash):
+                        listas.append(por_id.get(no.id, []))
+                    elif isinstance(no, Class):
+                        listas.append(por_classe.get(no.class_name, []))
+                    no = getattr(no, "selector", None)
+                if isinstance(no, Element) and no.element:
+                    listas.append(por_tag.get(no.element.lower(), []))
+                candidatos = min(listas, key=len) if listas else todos
+                conferir, irmaos = etree.XPath(xpath), "sibling" in xpath
+                casados[xpath] = set()
+                for el in candidatos:
+                    gastar(1 + (len(el.getparent()) if irmaos and el.getparent() is not None else 0) + len(el))
+                    if conferir(el):
+                        casados[xpath].add(el)
+        return casados[xpath]
+
+    def selecionados_por(seletor):
+        partes, arvore = [], seletor.parsed_tree
+        while isinstance(arvore, CombinedSelector):
+            partes.append((arvore.combinator, arvore.subselector))
+            arvore = arvore.selector
+        partes.append((None, arvore))
+        partes.reverse()
+        conjuntos = [casam(composto) for _, composto in partes]
+        if None in conjuntos:
+            return None
+        memo = {}
+
+        def vale(el, k):  # el casa as partes 0..k do seletor
+            if (el, k) in memo:
+                return memo[el, k]
+            gastar(1)
+            resultado = el in conjuntos[k]
+            if resultado and k:
+                combinador = partes[k][0]
+                if combinador == ">":
+                    candidatos = [el.getparent()] if el.getparent() is not None else []
+                elif combinador in ("+", "~"):
+                    candidatos = (s for s in el.itersiblings(preceding=True) if isinstance(s.tag, str))
+                    if combinador == "+":
+                        candidatos = [s for s in (next(candidatos, None),) if s is not None]
+                else:
+                    candidatos = el.iterancestors()
+                resultado = False
+                for c in candidatos:
+                    gastar(1)
+                    if vale(c, k - 1):
+                        resultado = True
+                        break
+            memo[el, k] = resultado
+            return resultado
+
+        return [el for el in conjuntos[-1] if vale(el, len(partes) - 1)]
+
+    try:
+        for texto, decl, ordem in regras:
             try:
-                alvos = raiz.xpath(tradutor.selector_to_xpath(seletor))
-            except (cssselect.SelectorError, etree.XPathError):
+                seletores = cssselect.parse(texto)
+            except cssselect.SelectorError:
                 ilegiveis.append(f"html: seletor de estilo não avaliado: {texto[:80]}")
                 continue
-            selecionados += len(alvos)
-            if selecionados > FOLHA_ELEMENTOS_MAX:
-                ilegiveis.append("html: folha de estilo selecionando elementos demais: não conferida")
-                return {}
-            espec = seletor.specificity()
-            for el in alvos:  # o elemento fica junto: o lxml recria o objeto Python, e o id dele sozinho seria reusado
-                saida.setdefault(id(el), (el, []))[1].extend(
-                    (imp, espec, ordem, nome, tokens) for imp, nome, tokens in decl
-                )
+            for seletor in seletores:
+                if _DINAMICAS.search(seletor.canonical()) or seletor.pseudo_element:
+                    continue
+                try:
+                    alvos = selecionados_por(seletor)
+                except (cssselect.SelectorError, etree.XPathError):
+                    alvos = None
+                if alvos is None:
+                    ilegiveis.append(f"html: seletor de estilo não avaliado: {seletor.canonical()[:80]}")
+                    continue
+                selecionados += len(alvos)
+                if selecionados > FOLHA_ELEMENTOS_MAX:
+                    ilegiveis.append("html: folha de estilo selecionando elementos demais: não conferida")
+                    return {}
+                espec = seletor.specificity()
+                for (
+                    el
+                ) in alvos:  # o elemento fica junto: o lxml recria o objeto Python, e o id dele sozinho seria reusado
+                    saida.setdefault(id(el), (el, []))[1].extend(
+                        (imp, espec, ordem, nome, tokens) for imp, nome, tokens in decl
+                    )
+    except _FolhaCara:
+        ilegiveis.append("html: folha de estilo com seletores caros demais para esta página: não conferida")
+        return {}
     return saida
 
 

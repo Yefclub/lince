@@ -145,13 +145,10 @@ def test_folha_de_grafico_oculta_depois_de_aba_sem_fim_continua_oculta():
     assert g["oculto"] is True
 
 
-REAIS_XLS = Path(__file__).parent / "fixtures" / "reais"
-
-
 def test_grafico_do_xls_traz_os_valores_das_series_pelas_celulas():
     """As séries apontam as células (BRAI com referência 3D): o gráfico sai com categorias e valores, como o .xlsx,
     e o nome da série vem da célula que ele aponta."""
-    md = lince.ler(REAIS_XLS / "poi_WithTwoCharts.xls").markdown
+    md = lince.ler(REAIS / "poi_WithTwoCharts.xls").markdown
 
     assert "| Categoria | Squares | Base Numbers |" in md
     assert "| 6 | 100 | 10 |" in md
@@ -162,7 +159,7 @@ def test_teto_de_celulas_dos_graficos_do_xls_fica_registrado(monkeypatch):
 
     monkeypatch.setattr(office, "_CELULAS_GRAFICOS_MAX", 3)
 
-    r = lince.ler(REAIS_XLS / "lince_grafico.xls")
+    r = lince.ler(REAIS / "lince_grafico.xls")
 
     assert "_Os valores estão nas células da planilha, acima._" in r.markdown  # o texto de antes, sem os valores
     assert any("teto de células dos gráficos" in i for i in r.metadados["partes_ilegiveis"])
@@ -172,7 +169,83 @@ def test_referencia_a_aba_que_nao_existe_fica_registrada():
     from lince.office import _series_xls
 
     ilegiveis = []
-    grafico = {"titulo": "Vendas", "series": [], "dados": [{1: (5, 0, 1, 0, 0)}], "abas": [0]}
+    grafico = {"titulo": "Vendas", "series": [], "dados": [{1: (5, 0, 1, 0, 0)}]}
 
-    assert _series_xls(str(REAIS_XLS / "lince_grafico.xls"), [grafico], [1000], ilegiveis) == [[]]
+    assert _series_xls(str(REAIS / "lince_grafico.xls"), [grafico], [1000], ilegiveis) == [[]]
     assert ilegiveis == ["gráfico Vendas: valores não lidos (ValueError)"]
+
+
+def _livro_alterado(origem, destino, altera):
+    """Cópia do .xls com registros do livro (antes do primeiro EOF) trocados no lugar, sem mudar o tamanho."""
+    destino.write_bytes(origem.read_bytes())
+    with olefile.OleFileIO(str(destino), write_mode=True) as o:
+        b = bytearray(o.openstream("Workbook").read())
+        i, boundsheets = 0, 0
+        while i + 4 <= len(b):
+            tipo, n = struct.unpack_from("<HH", b, i)
+            altera(b, tipo, i + 4, boundsheets)
+            boundsheets += tipo == 0x0085
+            if tipo == 0x000A:
+                break
+            i += 4 + n
+        o.write_stream("Workbook", bytes(b))
+    return destino
+
+
+def test_folha_de_grafico_antes_dos_dados_nao_troca_a_aba_lida(tmp_path):
+    """A referência das séries conta as folhas de gráfico; o xlrd, não. Com a folha de gráfico na frente, o gráfico
+    da segunda aba lê a segunda aba, e a referência que aponta a folha de gráfico não lê a aba de dados no lugar."""
+
+    def altera(b, tipo, d, k):
+        if tipo == 0x0085:  # BOUNDSHEET: a primeira vira folha de gráfico; as duas ficam visíveis
+            b[d + 4] = 0
+            if k == 0:
+                b[d + 5] = 2
+
+    p = _livro_alterado(REAIS / "lince_aba_oculta_grafico.xls", tmp_path / "folha.xls", altera)
+    r = lince.ler(p)
+
+    assert "**Gráfico (barras): TITULOSEGREDO**\n| Categoria |" in r.markdown
+    assert "**Gráfico (barras): Vendas visíveis**\n| Categoria |" not in r.markdown
+    assert "gráfico Vendas visíveis: valores não lidos (ValueError)" in r.metadados["partes_ilegiveis"]
+
+
+def test_referencia_a_outro_livro_nao_le_a_aba_local(tmp_path):
+    def altera(b, tipo, d, k):
+        if tipo == 0x01AE:  # SUPBOOK do próprio livro vira o de um suplemento
+            b[d + 2 : d + 4] = struct.pack("<H", 0x3A01)
+
+    p = _livro_alterado(REAIS / "lince_grafico.xls", tmp_path / "externo.xls", altera)
+    r = lince.ler(p)
+
+    assert "| Norte | 120 |" not in r.markdown.split("**Gráfico")[-1]
+    assert "gráfico Vendas por região: valores não lidos (ValueError)" in r.metadados["partes_ilegiveis"]
+
+
+def test_area_invertida_e_coluna_inteira():
+    from lince.office import _series_xls
+
+    ilegiveis, saldo = [], [1000]
+    invertida = {"titulo": "Invertida", "series": [], "dados": [{1: (0, 5, 1, 0, 0)}]}
+    coluna = {"titulo": "Coluna", "series": [], "dados": [{1: (0, 0, 65535, 1, 1)}]}
+
+    [nada, [serie]] = _series_xls(str(REAIS / "lince_grafico.xls"), [invertida, coluna], saldo, ilegiveis)
+
+    assert nada == [] and ilegiveis == ["gráfico Invertida: valores não lidos (ValueError)"]
+    assert serie["vals"] == ["Vendas", "120", "80"] and saldo == [997]
+
+
+def test_livro_que_o_xlrd_nao_abre_fica_com_o_texto_das_series(monkeypatch):
+    import xlrd
+
+    def falha(*a, **k):
+        raise xlrd.XLRDError("corrompido")
+
+    monkeypatch.setattr(xlrd, "open_workbook", falha)
+    from lince import office
+
+    ilegiveis = []
+    grafico = {"titulo": "Vendas", "series": ["Vendas"], "dados": [{1: (0, 1, 2, 1, 1)}]}
+
+    assert office._series_xls(str(REAIS / "lince_grafico.xls"), [grafico], [1000], ilegiveis) == [[]]
+    assert ilegiveis == ["gráficos: valores não lidos (XLRDError)"]

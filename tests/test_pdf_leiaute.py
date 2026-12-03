@@ -658,3 +658,21 @@ def test_rotulo_desenhado_duas_vezes_sai_uma_vez(tmp_path):
     assert md.count("preço médio do diesel") == 1
     assert "muito muito" in md
     assert "1.251.25" not in grafico.instrucao and "1.25 1.25" not in grafico.instrucao
+
+
+def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):
+    """O "20" desenhado duas vezes no eixo do gráfico vira "2020" no texto; o ano 2020 da prosa é igual e não pode virar
+    "20". Sem como dizer qual "2020" é a emenda, o texto fica como está."""
+    p = tmp_path / "ano.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 740, ["Em 2020 o preço do diesel subiu acima da previsão do trimestre anterior."], 10)
+    c.rect(150, 450, 300, 200)
+    c.lines([(150 + 20 * k, 480 + 9 * ((k * 5) % 7), 170 + 20 * k, 480 + 9 * (((k + 1) * 5) % 7)) for k in range(14)])
+    for dx, dy in ((0, 0), (0.4, -0.2)):
+        for k, valor in enumerate(("10", "20", "30", "40")):
+            _linhas(c, 130 + dx, 460 + 50 * k + dy, [valor], 7)
+    c.save()
+
+    md = Leitor().concluir(Leitor().preparar(p), {}).markdown
+
+    assert "Em 2020 o preço" in md

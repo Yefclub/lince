@@ -560,32 +560,50 @@ def _series_xls(path, graficos, saldo, ilegiveis):
     BRAI apontam (pelo xlrd, uma aba por vez), ou [] quando alguma série não tem referência de valores: aí fica o
     texto de antes, com o nome das séries. As células lidas saem do mesmo saldo dos gráficos OOXML."""
     import xlrd
+    from xlrd.book import SUPBOOK_INTERNAL
 
     def texto(valor):
         if isinstance(valor, float) and valor.is_integer():
             return str(int(valor))
         return "" if valor is None else str(valor)
 
-    saida, livro = [], xlrd.open_workbook(path, on_demand=True)
+    try:
+        livro = xlrd.open_workbook(path, on_demand=True)
+    except MemoryError:
+        raise
+    except Exception as e:  # noqa: BLE001 — o texto de antes, com o nome das séries, fica para cada gráfico
+        ilegiveis.append(f"gráficos: valores não lidos ({type(e).__name__})")
+        return [[] for _ in graficos]
+    saida = []
     try:
         abas = {}
 
-        def celulas(ref, abas_xti):
+        def celulas(ref):
             xti, l1, l2, c1, c2 = ref
-            if xti >= len(abas_xti) or (n := abas_xti[xti]) >= livro.nsheets:
+            if l2 < l1 or c2 < c1:
+                raise ValueError("área invertida")
+            # a referência 3D aponta o livro (SUPBOOK) e a aba pela ordem de todas as folhas, a de gráfico também; o
+            # xlrd só numera as planilhas
+            if xti >= len(livro._externsheet_info):
                 raise ValueError("referência a uma aba que não existe")
-            quantas = (l2 - l1 + 1) * (c2 - c1 + 1)
-            if quantas > saldo[0]:
-                raise OverflowError
-            saldo[0] -= quantas
+            livro_ref, primeira, ultima = livro._externsheet_info[xti]
+            if livro_ref >= len(livro._supbook_types) or livro._supbook_types[livro_ref] != SUPBOOK_INTERNAL:
+                raise ValueError("referência a outro arquivo")
+            if (
+                primeira != ultima
+                or primeira >= len(livro._all_sheets_map)
+                or (n := livro._all_sheets_map[primeira]) < 0
+            ):
+                raise ValueError("referência a uma aba que não existe")
             if n not in abas:
                 abas[n] = livro.sheet_by_index(n)
             aba = abas[n]
-            return [
-                texto(aba.cell_value(i, j)) if i < aba.nrows and j < aba.ncols else ""
-                for i in range(l1, l2 + 1)
-                for j in range(c1, c2 + 1)
-            ]
+            l2, c2 = min(l2, aba.nrows - 1), min(c2, aba.ncols - 1)  # "A:A" são 65.536 linhas; as vazias do fim saem
+            quantas = max(l2 - l1 + 1, 0) * max(c2 - c1 + 1, 0)
+            if quantas > saldo[0]:
+                raise OverflowError
+            saldo[0] -= quantas
+            return [texto(aba.cell_value(i, j)) for i in range(l1, l2 + 1) for j in range(c1, c2 + 1)]
 
         for g in graficos:
             series = []
@@ -594,10 +612,10 @@ def _series_xls(path, graficos, saldo, ilegiveis):
                     if 1 not in refs:
                         series = []
                         break
-                    nome = " ".join(celulas(refs[0], g["abas"])) if 0 in refs else ""
+                    nome = " ".join(celulas(refs[0])) if 0 in refs else ""
                     nome = nome or (g["series"][k] if k < len(g["series"]) else f"Série {k + 1}")
-                    cats = celulas(refs[2], g["abas"]) if 2 in refs else []
-                    series.append({"nome": nome, "cats": cats, "vals": celulas(refs[1], g["abas"]), "ref": ""})
+                    cats = celulas(refs[2]) if 2 in refs else []
+                    series.append({"nome": nome, "cats": cats, "vals": celulas(refs[1]), "ref": ""})
             except OverflowError:
                 ilegiveis.append(f"gráfico {g['titulo'] or 'sem título'}: teto de células dos gráficos")
                 series = []
