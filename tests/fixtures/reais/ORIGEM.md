@@ -79,6 +79,10 @@ leitura dos títulos pelo sumário e pela letra.
 python-docx (autor "Autor teste") e convertido para RTF pelo LibreOffice 24.2. Serve para provar a leitura dos
 títulos pela folha de estilos do RTF.
 
+`lince_fluxo.ppt`: um slide com um fluxograma fictício de aprovação de compra (quatro formas, quatro conectores com
+seta e os rótulos Sim e Não em caixas de texto soltas), montado com python-pptx e convertido para PowerPoint 97-2003
+pelo LibreOffice 24.2. Serve para provar a leitura das ligações pelas regras de conector do desenho.
+
 `lince_tabela.ppt`: um slide com o título "Cronograma de implantação", uma tabela fictícia de três linhas (Etapa,
 Início, Fim) e uma caixa de texto, montado com python-pptx (autor "Autor teste") e convertido para PowerPoint 97-2003
 pelo LibreOffice 24.2. Serve para provar a leitura da tabela, que o formato guarda como um grupo de formas.

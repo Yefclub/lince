@@ -895,6 +895,24 @@ def planejar_office(path, pasta, ext=None):
             "gráficos",
             ilegiveis,
         )
+    if ext in (".ppt", ".pps", ".pot"):  # o PowerPoint 97-2003: o leitor do corpo entrega as caixas soltas
+
+        def diagramas_ppt():
+            import olefile
+
+            if not olefile.isOleFile(path):
+                return
+            with olefile.OleFileIO(path) as o:
+                fluxos = legados.fluxos_ppt(o, os.path.getsize(path))
+            for n, arestas in fluxos.items():
+                extras.append(
+                    f"**Diagrama do slide {n}:**\n\n"
+                    + mermaid_do_fluxo(arestas)
+                    + "\n\n"
+                    + "\n".join(f"- {a} {seta} {b}" + (f" ({rot})" if rot else "") for a, seta, b, rot in arestas)
+                )
+
+        _complemento(diagramas_ppt, "diagramas", ilegiveis)
     if ext == ".odp":  # o leitor do corpo entrega as caixas soltas, sem as ligações
 
         def diagramas_odp():
