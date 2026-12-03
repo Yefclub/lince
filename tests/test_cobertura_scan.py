@@ -285,3 +285,21 @@ def test_detalhe_sem_leitura_fica_nas_pendencias_sem_marcar_figura_pendente(tmp_
 
     assert "pendente" not in r.markdown and "Texto da página com o gráfico" in r.markdown
     assert f"{detalhe.id}: sem resposta" in " ".join(r.cobertura.pendentes)
+
+
+def test_detalhe_ampliado_fica_depois_dos_lotes_e_o_teto_corta_ele_primeiro(tmp_path):
+    """Num PDF misto, os títulos pequenos das páginas nativas vão em lote e a figura do scan ganha o detalhe ampliado:
+    com o teto de leituras, o complemento sai antes do lote, que é a única leitura daqueles títulos."""
+    from lince.agrupamento import agrupar
+
+    (tmp_path / "ia").mkdir()
+    tarefas = [{"id": "p001", "modo": "pagina", "ancora": ""}, {"id": "p001-d1", "modo": "imagem", "detalhe": True}]
+    tarefas += [{"id": f"p00{k}-r1", "modo": "imagem", "ancora": ""} for k in range(2, 6)]
+    for t in tarefas:
+        Image.new("RGB", (1200, 900) if t["modo"] == "pagina" or t.get("detalhe") else (300, 60), "white").save(
+            tmp_path / "ia" / f"{t['id']}.png"
+        )
+
+    novas, lotes = agrupar(tarefas, str(tmp_path))
+
+    assert lotes and [t["id"] for t in novas] == ["p001", *lotes, "p001-d1"]

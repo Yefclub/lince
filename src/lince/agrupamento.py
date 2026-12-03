@@ -68,7 +68,7 @@ def agrupar(tarefas, pasta, max_itens=12):
         x += im.width + 24
         alt_linha = max(alt_linha, bloco_h)
     fecha()
-    novas = list(resto)
+    novas = [t for t in resto if not t.get("detalhe")]  # o detalhe é complemento: o teto de leituras o corta primeiro
     for lid, its in lotes.items():
         novas.append(
             {
@@ -81,6 +81,7 @@ def agrupar(tarefas, pasta, max_itens=12):
                 ],
             }
         )
+    novas += [t for t in resto if t.get("detalhe")]
     mapa = {lid: [[n, t["id"]] for n, t in its] for lid, its in lotes.items()}
     for its in lotes.values():  # a tarefa original continua conhecida (2ª passada, auditoria)
         for _, t in its:
