@@ -519,6 +519,25 @@ def test_titulo_curto_a_esquerda_desempata_pela_secao_igual_e_nao_pela_que_conte
     assert secao < md.index("[figura") < md.index("Rendimento")
 
 
+def test_titulo_da_coluna_do_grafico_ganha_do_titulo_mais_perto_na_barra_lateral(tmp_path):
+    """Na barra lateral, a última linha de um título de duas linhas fica um pouco mais perto do gráfico do que o título
+    da seção dele, na coluna do gráfico: a figura fica na seção da coluna dela (boletim da PNAD Contínua)."""
+    p = tmp_path / "lateral.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    igual = ["Estimada em mil pessoas, não apresentou variação significativa em relação ao", "mesmo trimestre."]
+    for k, (titulo, topo) in enumerate((("Taxa de Desocupação", 560), ("Sem carteira assinada", 180))):
+        _linhas(c, 220, topo, [titulo], 16, fonte="Helvetica-Bold")
+        _linhas(c, 220, topo - 20, igual, 10, 13)
+        if k == 0:
+            _grafico(c, 220, topo - 260, "Taxa trimestral", quadro_interno=False)
+    _linhas(c, 40, 572, ["População em Idade", "de Trabalhar"], 14, 16, fonte="Helvetica-Bold")  # 4 pt mais perto
+    c.save()
+
+    md = Leitor().ler(p).markdown
+
+    assert md.index("Taxa de Desocupação") < md.index("[figura") < md.index("Sem carteira")
+
+
 def _mapa_com_detalhes(caminho, rotulos):
     """Folheto de parque: o mapa grande (foto) no meio, estradas desenhadas por cima dele e, no topo, uma faixa de
     mapas de detalhe lado a lado, encostados, cada um com o título numa aba preta."""
@@ -707,6 +726,20 @@ def test_rotulo_desenhado_duas_vezes_sai_uma_vez(tmp_path):
     assert md.count("preço médio do diesel") == 1
     assert "muito muito" in md
     assert "1.251.25" not in grafico.instrucao and "1.25 1.25" not in grafico.instrucao
+
+
+def test_rotulo_dobrado_sai_uma_vez_mesmo_com_copia_que_o_texto_nao_trouxe():
+    """Os itens provam três rótulos dobrados, mas o extrator do texto só trouxe dois deles (o terceiro gráfico ficou de
+    fora do texto, como na p. 19 do STEO de nov/2024): as duas emendas que estão no texto saem."""
+    from lince import pdf
+
+    itens = [_item(x + dx, y, "2022", tamanho=6) for x, y in ((176, 597), (316, 597), (177, 76)) for dx in (0, 0.8)]
+    md = "Produção 2022 2022 forecast\n\nConsumo 2022 2022 forecast\n"
+
+    texto, sobram = pdf._sem_texto_dobrado(md, itens)
+
+    assert texto == "Produção 2022 forecast\n\nConsumo 2022 forecast\n"
+    assert len(sobram) == 3
 
 
 def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):

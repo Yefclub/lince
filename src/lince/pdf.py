@@ -1060,8 +1060,9 @@ def _sem_texto_dobrado(md, itens):
     """O rótulo desenhado duas vezes quase no mesmo lugar (a sombra ou o negrito falso de um gráfico exportado) sai
     uma vez só: o extrator emenda as duas cópias ("1.251.25", "dieselmonthly retail diesel"), e o número emendado
     vai errado para o texto e para a leitura do gráfico. Só junta no texto as cópias que os itens provam, uma
-    emenda por cópia, e só quando o texto tem exatamente as emendas provadas (um "2020" da prosa, ao lado do "20"
-    dobrado do gráfico, deixa tudo como está)."""
+    emenda por cópia, e só quando o texto não tem mais emendas do que as cópias provadas (um "2020" da prosa, ao lado
+    do "20" dobrado do gráfico, deixa tudo como está). Pode ter menos: a cópia que o extrator não pôs ao lado da outra
+    não vira emenda."""
     por_texto = defaultdict(list)
     for x in itens:
         if (texto := x.text.strip()) and not x.text.startswith("[Image:"):
@@ -1090,7 +1091,7 @@ def _sem_texto_dobrado(md, itens):
         t = re.escape(texto)
         # a dupla começa ou termina numa fronteira; do outro lado, o extrator pode ter emendado o vizinho
         padrao = rf"(?<![^\s*]){t} ?{t}(?![^\s*])" if len(texto) < 2 else rf"(?<![^\s*]){t} ?{t}|{t} ?{t}(?![^\s*])"
-        if len(re.findall(padrao, md)) == n:
+        if len(re.findall(padrao, md)) <= n:
             md = re.sub(padrao, lambda m, texto=texto: texto, md)
     return md, [x for x in itens if id(x) not in copias]
 
@@ -1800,7 +1801,8 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
     """O título da seção logo acima de um desenho, na coluna dele: o recorte não leva a prosa entre os dois, e sem o
     título o modelo não sabe de que é o gráfico. Para em outra figura no caminho, que tem o próprio título; o
     cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título. `secao`: o título da
-    seção a qualquer distância, em qualquer coluna, só para desempatar o lugar da figura no texto."""
+    seção a qualquer distância, só para desempatar o lugar da figura no texto; o da coluna da figura e, se ela não
+    tem, o de outra coluna (o título curto à esquerda, que não chega à coluna do gráfico)."""
     l, _, r, t = caixa
     if not itens:
         return ""
@@ -1812,33 +1814,42 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
         if metade <= 0:
             corpo = tamanho
             break
-    linhas = sorted(
-        (x for x in itens if x.y >= t and (secao or (x.x < r and x.x + x.width > l)) and x.text.strip()),
-        key=lambda x: x.y,
-    )
-    for x in linhas:
-        if (x.y - t > TITULO_DISTANCIA and not secao) or x.y + x.height > (1 - BORDA) * H:
-            return ""
-        if any(o[0] < r and o[2] > l and t <= o[1] and o[3] <= x.y for o in outras):
-            return ""
-        if x.font_size < corpo * TITULO_TAMANHO:
-            continue
-        mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
-        if secao:  # sem a coluna, a linha é só o trecho emendado ao título, não o texto da outra coluna ao lado
-            k = mesma.index(x)
-            ini = fim = k
-            while ini and mesma[ini].x - (mesma[ini - 1].x + mesma[ini - 1].width) < x.font_size:
-                ini -= 1
-            while fim + 1 < len(mesma) and mesma[fim + 1].x - (mesma[fim].x + mesma[fim].width) < x.font_size:
-                fim += 1
-            mesma = mesma[ini : fim + 1]
-        texto = " ".join(y.text.strip() for y in mesma)
-        if (
-            not (secao or l - 20 <= mesma[0].x <= (l + r) / 2)
-            or sum(ch.isalpha() for ch in texto) < len(texto.replace(" ", "")) / 2
-        ):
-            return ""
-        return texto[:ANCORA_MAX]
+
+    def procurar(linhas, coluna):
+        for x in linhas:
+            if (x.y - t > TITULO_DISTANCIA and not secao) or x.y + x.height > (1 - BORDA) * H:
+                return ""
+            if any(o[0] < r and o[2] > l and t <= o[1] and o[3] <= x.y for o in outras):
+                return ""
+            if x.font_size < corpo * TITULO_TAMANHO:
+                continue
+            mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
+            if (
+                not coluna
+            ):  # sem a coluna, a linha é só o trecho emendado ao título, não o texto da outra coluna ao lado
+                k = mesma.index(x)
+                ini = fim = k
+                while ini and mesma[ini].x - (mesma[ini - 1].x + mesma[ini - 1].width) < x.font_size:
+                    ini -= 1
+                while fim + 1 < len(mesma) and mesma[fim + 1].x - (mesma[fim].x + mesma[fim].width) < x.font_size:
+                    fim += 1
+                mesma = mesma[ini : fim + 1]
+            texto = " ".join(y.text.strip() for y in mesma)
+            if (
+                not (secao or l - 20 <= mesma[0].x <= (l + r) / 2)
+                or sum(ch.isalpha() for ch in texto) < len(texto.replace(" ", "")) / 2
+            ):
+                return ""
+            return texto[:ANCORA_MAX]
+        return ""
+
+    for coluna in (True, False) if secao else (True,):
+        linhas = sorted(
+            (x for x in itens if x.y >= t and (not coluna or (x.x < r and x.x + x.width > l)) and x.text.strip()),
+            key=lambda x: x.y,
+        )
+        if achado := procurar(linhas, coluna):
+            return achado
     return ""
 
 
