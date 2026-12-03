@@ -1490,12 +1490,11 @@ def _titulos_epub(path):
             if gasto > TITULOS_EPUB_TRABALHO_MAX or (doc := xml(nome)) is None:
                 continue
             for p in (e for e in doc.iter() if e.tag.endswith("}p")):
-                gasto += 1 + len(p)
+                nos = list(p.iter())  # o parágrafo inteiro, com os aninhados: é o que o texto e as classes percorrem
+                gasto += 1 + len(nos)
                 if gasto > TITULOS_EPUB_TRABALHO_MAX:
                     break
-                letras = [
-                    tamanhos.get(c) for span in p.iter() for c in (span.get("class") or "").split() if tamanhos.get(c)
-                ]
+                letras = [tamanhos.get(c) for span in nos for c in (span.get("class") or "").split() if tamanhos.get(c)]
                 texto = " ".join("".join(p.itertext()).split())
                 if texto and letras:
                     pesos[max(letras)] += len(texto)

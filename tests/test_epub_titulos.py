@@ -180,3 +180,46 @@ def test_espinha_que_repete_a_mesma_secao_nao_multiplica_o_trabalho(tmp_path):
 
     assert time.perf_counter() - inicio < 8
     assert "# Introdução" in _titulos(md)
+
+
+def test_paragrafos_aninhados_contam_no_teto_dos_titulos(tmp_path):
+    """Cada <p> percorre o que tem dentro: pilhas de parágrafos aninhados contam o que o laço percorre de fato, e o
+    teto corta com registro (eram 10 s sem corte nenhum num EPUB de 2 MB)."""
+    import time
+
+    p = tmp_path / "aninhado.epub"
+    pilha = "<p>" * 250 + "texto" + "</p>" * 250
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/c.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            "</container>",
+        )
+        z.writestr(
+            "OPS/c.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="u">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Livro</dc:title>'
+            '<dc:identifier id="u">x</dc:identifier></metadata><manifest>'
+            '<item id="s" href="s.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/></manifest>'
+            '<spine toc="ncx"><itemref idref="s"/></spine></package>',
+        )
+        z.writestr(
+            "OPS/toc.ncx",
+            '<?xml version="1.0"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><navMap>'
+            '<navPoint id="n"><navLabel><text>Introdução</text></navLabel><content src="s.xhtml"/></navPoint>'
+            "</navMap></ncx>",
+        )
+        z.writestr(
+            "OPS/s.xhtml",
+            '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>s</title></head>'
+            "<body><p>Introdução</p>" + pilha * 2_000 + "</body></html>",
+        )
+    inicio = time.perf_counter()
+
+    r = lince.ler(p)
+
+    assert time.perf_counter() - inicio < 6
+    assert any("títulos: teto de" in x for x in r.metadados["partes_ilegiveis"])
