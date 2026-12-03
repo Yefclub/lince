@@ -553,6 +553,35 @@ def test_painel_sem_texto_leva_a_faixa_inteira_avisada(tmp_path):
     assert "vários painéis lado a lado" in faixa.instrucao
 
 
+def test_prosa_com_fundo_em_cada_linha_em_volta_da_foto_fica_no_texto(tmp_path):
+    """O parágrafo com fundo atrás de cada linha (larguras diferentes, como barras) encostado na foto de um gráfico não
+    vira painel: só a foto é lida, e a prosa fica no texto."""
+    p = tmp_path / "relatorio.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 240), 40).convert("RGB").save(imagem, "PNG")
+    c.setFillColorRGB(0.93, 0.95, 0.98)
+    c.rect(70, 240, 471, 248, stroke=0, fill=1)  # o mesmo fundo atrás da foto: um desenho só, com ela no meio
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 72, 240, 432, 248)
+    frase = "Os estoques globais de petróleo caíram no trimestre e devem cair de novo no próximo, pelo corte de"
+    for topo in (578, 240):
+        for k in range(6):
+            y = topo - 15 * (k + 1)
+            texto = frase[: len(frase) - 9 * k]
+            c.setFillColorRGB(0.93, 0.95, 0.98)
+            c.rect(70, y, 471, 15, stroke=0, fill=1)
+            c.rect(72, y + 1, c.stringWidth(texto, "Helvetica", 10) + 2, 13, stroke=0, fill=1)
+            c.setFillColorRGB(0, 0, 0)
+            _linhas(c, 73, y + 4, [texto], 10)
+    c.save()
+
+    leitor = Leitor()
+    plano = leitor.preparar(p)
+
+    assert [t.tipo for t in plano.tarefas] == ["imagem"]
+    assert leitor.concluir(plano, {}).markdown.count("Os estoques globais de petróleo caíram") == 12
+
+
 def test_rotulo_vertical_da_capa_sai_da_prosa_inteiro(tmp_path):
     """O rótulo grande na vertical, na margem da capa, não fica partido no meio dos parágrafos: vai num bloco só."""
     p = tmp_path / "capa.pdf"

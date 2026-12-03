@@ -1344,7 +1344,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         if grandes and sum(_area(f) for f in grandes) < ENCOBERTA_MAX * _area(g):
             # O desenho de página inteira em volta de um mapa sai (a foto já é lida), mas o que fica fora dela (os
             # mapas de detalhe, a legenda) é figura própria, um recorte por painel.
-            vistas = _fora_das_fotos(objetos_figuras, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
+            vistas = _fora_das_fotos(objetos_figuras, papeis, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
             vista_inteira.update(id(d) for d, incerta in vistas if incerta)
             figuras = [*figuras, *((d, d, False) for d, _ in vistas)]
             # a foto pequena dentro de um painel vai na leitura dele
@@ -1822,20 +1822,24 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 
 
 ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura
+PROSA_PALAVRAS, PROSA_LINHAS = 5, 3  # linhas de 5 palavras ou mais, 3 delas: parágrafo, não rótulos de um painel
 
 
-def _fora_das_fotos(objs, fotos, W, H, itens, fundo, grades):
+def _fora_das_fotos(objs, papeis, fotos, W, H, itens, fundo, grades):
     """As figuras feitas só dos objetos que não tocam as fotos, cada uma dividida nos painéis lado a lado que tiver:
     [(caixa, incerta)]. `incerta`: painéis cuja divisão não se confirma vão juntos, e a leitura é avisada. O recorte
     que o texto em volta esticou para dentro de uma foto para na borda dela."""
-    soltos = [
-        (tp, g)
-        for tp, g in objs
+    indices = [
+        k
+        for k, (_, g) in enumerate(objs)
         if g[2] - g[0] < 0.95 * W
         and not any(g[0] < f[2] and g[2] > f[0] and g[1] < f[3] and g[3] > f[1] for f in fotos)
     ]
+    soltos = [objs[k] for k in indices]
+    # o papel de cada retângulo (fundo de linha, moldura) segue o objeto: sem ele, a prosa sombreada vira figura
+    papeis_soltos = {n: papeis[k] for n, k in enumerate(indices) if k in papeis}
     vistas = []
-    for g, desenho, _ in regioes_vetoriais(soltos, W, H, itens, {}, fundo, grades):
+    for g, desenho, _ in regioes_vetoriais(soltos, W, H, itens, papeis_soltos, fundo, grades):
         desenho = list(desenho)
         for f in fotos:
             if g[3] <= f[1]:
@@ -1843,6 +1847,15 @@ def _fora_das_fotos(objs, fotos, W, H, itens, fundo, grades):
             elif g[1] >= f[3]:
                 desenho[1] = max(desenho[1], f[3])
         if any(_sobrepoe(desenho, f) > 0 for f in fotos):
+            continue
+        # o fundo de cada linha de um parágrafo (larguras diferentes, como barras) não é painel: a prosa fica no texto
+        textos = [
+            x.text.strip()
+            for x in itens
+            if g[0] - 1 <= x.x and x.x + x.width <= g[2] + 1 and g[1] - 1 <= x.y <= g[3] and not x.text.startswith("[")
+        ]
+        frases = [t for t in textos if len(re.findall(r"[^\W\d_]{2,}", t)) >= PROSA_PALAVRAS]
+        if len(frases) >= PROSA_LINHAS and 2 * sum(map(len, frases)) >= sum(map(len, textos)):
             continue
         caixas = [
             o for _, o in soltos if g[0] - 1 <= o[0] and o[2] <= g[2] + 1 and g[1] - 1 <= o[1] and o[3] <= g[3] + 1
