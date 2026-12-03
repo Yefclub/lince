@@ -773,15 +773,17 @@ def test_milhares_de_rotulos_dobrados_nao_prendem_a_pagina():
     md = " ".join(f"r{k}r{k}" for k in range(5000))
     inicio = time.perf_counter()
 
-    texto, sobram = pdf._sem_texto_dobrado(md, itens)
+    avisos = []
+    texto, sobram = pdf._sem_texto_dobrado(md, itens, avisos)
 
     assert time.perf_counter() - inicio < 2
     assert texto == md and len(sobram) == 5000
+    assert avisos == ["rótulos dobrados demais: as cópias ficaram emendadas no texto"]  # o corte não é silencioso
 
 
 def test_milhares_de_rotulos_verticais_grandes_nao_prendem_a_pagina():
     """Rótulo vertical de capa são um ou dois; 5 mil, cada um procurado no texto inteiro, é arquivo hostil: o texto
-    fica como está."""
+    fica como está, e o corte vira pendência da página."""
     import time
 
     from lince import pdf
@@ -790,10 +792,12 @@ def test_milhares_de_rotulos_verticais_grandes_nao_prendem_a_pagina():
     md = "\n\n".join(f"Parágrafo {k} do relatório selo{k}" for k in range(5000))
     inicio = time.perf_counter()
 
-    texto = pdf._rotulo_vertical(md, itens)
+    avisos = []
+    texto = pdf._rotulo_vertical(md, itens, avisos)
 
     assert time.perf_counter() - inicio < 2
     assert texto == md
+    assert avisos == ["rótulos verticais demais: ficaram onde o extrator os pôs no texto"]
 
 
 def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):

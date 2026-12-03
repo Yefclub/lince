@@ -1060,13 +1060,13 @@ DOBRADO_Y = 0.15
 DOBRADO_TRABALHO_MAX = 20_000_000
 
 
-def _sem_texto_dobrado(md, itens):
+def _sem_texto_dobrado(md, itens, avisos=None):
     """O rótulo desenhado duas vezes quase no mesmo lugar (a sombra ou o negrito falso de um gráfico exportado) sai
     uma vez só: o extrator emenda as duas cópias ("1.251.25", "dieselmonthly retail diesel"), e o número emendado
     vai errado para o texto e para a leitura do gráfico. Só junta no texto as cópias que os itens provam, uma
     emenda por cópia, e só quando o texto não tem mais emendas do que as cópias provadas (um "2020" da prosa, ao lado
     do "20" dobrado do gráfico, deixa tudo como está). Pode ter menos: a cópia que o extrator não pôs ao lado da outra
-    não vira emenda."""
+    não vira emenda. Acima de DOBRADO_TRABALHO_MAX as cópias ficam no texto, e `avisos` recebe o motivo."""
     por_texto = defaultdict(list)
     for x in itens:
         if (texto := x.text.strip()) and not x.text.startswith("[Image:"):
@@ -1092,6 +1092,8 @@ def _sem_texto_dobrado(md, itens):
     if not copias:
         return md, itens
     if len(dobras) * len(md) > DOBRADO_TRABALHO_MAX:  # o texto fica com as cópias emendadas, mas nada some dele
+        if avisos is not None:
+            avisos.append("rótulos dobrados demais: as cópias ficaram emendadas no texto")
         return md, [x for x in itens if id(x) not in copias]
     for texto, n in dobras.items():
         _tique()
@@ -1105,10 +1107,11 @@ def _sem_texto_dobrado(md, itens):
     return md, [x for x in itens if id(x) not in copias]
 
 
-def _rotulo_vertical(md, itens):
+def _rotulo_vertical(md, itens, avisos=None):
     """O rótulo grande escrito na vertical, na margem da capa ("NASA facts"), sai do meio da prosa, onde o extrator o
     pôs (um título entre dois parágrafos, uma palavra emendada no fim de um), e vai inteiro num bloco no fim da
-    página. Só sai o pedaço achado uma vez, como bloco inteiro ou no fim de um bloco."""
+    página. Só sai o pedaço achado uma vez, como bloco inteiro ou no fim de um bloco. Acima de DOBRADO_TRABALHO_MAX
+    os rótulos ficam onde o extrator os pôs, e `avisos` recebe o motivo."""
     pedacos = []
     girados = [
         x
@@ -1119,6 +1122,8 @@ def _rotulo_vertical(md, itens):
         and 0 < len(x.text.strip()) <= 40
     ]
     if len(girados) * len(md) > DOBRADO_TRABALHO_MAX:  # rótulo de capa são um ou dois: milhares é arquivo hostil
+        if avisos is not None:
+            avisos.append("rótulos verticais demais: ficaram onde o extrator os pôs no texto")
         return md
     for x in girados:
         _tique()
@@ -1217,8 +1222,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     origem_texto = "pdf-inspector"
     if eh_ocr and len(alt.strip()) > 200 and lixo(alt) < 0.02:
         md, origem_texto = alt, "pdfium"  # p.ex. a p.4 do manual da Falcon
+    avisos = []  # o que um teto deixou como o extrator entregou: vira pendência da página
     if not eh_ocr:
-        md, itens_pg = _sem_texto_dobrado(md, itens_pg)
+        md, itens_pg = _sem_texto_dobrado(md, itens_pg, avisos)
     campos, campos_visuais, erro_campos, posicoes_campos = col["formulario"]
     if campos and not rotacao:
         campos = com_rotulos(campos, posicoes_campos, itens_pg, W)
@@ -1228,7 +1234,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         md = _duas_colunas(md, itens_pg, W)
     md, marcas_dagua = _sem_marca_dagua(md, itens_pg)
     if not (eh_ocr or rotacao):
-        md = _rotulo_vertical(md, itens_pg)
+        md = _rotulo_vertical(md, itens_pg, avisos)
+    pendentes += [f"página {i + 1}: {aviso}" for aviso in avisos]
     if not (eh_ocr or rotacao or campos):
         filetes_verticais = [
             bx for tipo, bx in objs if tipo == c.FPDF_PAGEOBJ_PATH and bx[2] - bx[0] <= 2.5 < bx[3] - bx[1]
