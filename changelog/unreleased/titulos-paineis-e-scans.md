@@ -34,7 +34,7 @@ Correções da auditoria em documentos reais (issues 150 e 151).
 - **Rótulo vertical da capa.** O rótulo grande escrito na vertical, na margem ("NASA facts"), sai do meio da prosa
   e vai inteiro num bloco no fim da página; a frase que ele partia volta a ser um parágrafo só.
 - **Figura de página escaneada ampliada.** Na página escaneada com camada de OCR, as figuras (o traço fora das
-  caixas de texto do OCR que não é só fio de tabela ou régua) vão também num recorte com o dobro de pixels, depois da
+  caixas de texto do OCR que não é só fio de tabela ou régua) vão também num recorte com até o dobro de pixels, depois da
   página inteira, que continua com todos os pixels e na mesma resolução. A leitura do recorte complementa a da
   página, sem transcrever de novo a prosa. Os recortes ampliados ficam no fim da fila: o teto de leituras corta eles
   antes de qualquer página, e no servidor saem de uma cota à parte (20 por sessão, 500 com imagens à parte), com o

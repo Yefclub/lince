@@ -220,8 +220,9 @@ def _corridas(imagem, minimo):
     larga.paste(imagem)
     dados = larga.tobytes()
     saida = bytearray(len(dados))
-    for m in re.finditer(rb"\x00{%d,}" % minimo, dados):
-        saida[m.start() : m.end()] = b"\xff" * (m.end() - m.start())
+    for m in re.finditer(rb"\x00+", dados):  # cada corrida inteira uma vez: "{minimo,}" voltaria atrás nas curtas
+        if m.end() - m.start() >= minimo:
+            saida[m.start() : m.end()] = b"\xff" * (m.end() - m.start())
     return Image.frombytes("L", larga.size, bytes(saida)).crop((0, 0, w, h))
 
 
@@ -279,7 +280,10 @@ def _tem_traco(imagem, caixa):
         return False
     # a corrida pode emendar duas linhas
     linha, coluna = max(10, math.ceil(TRACO_MIN * w)), max(10, math.ceil(TRACO_MIN * h))
-    return (linha <= w and re.search(rb"\xff{%d,}" % linha, recorte.tobytes()) is not None) or (
-        coluna <= h
-        and re.search(rb"\xff{%d,}" % coluna, recorte.transpose(Image.Transpose.TRANSPOSE).tobytes()) is not None
+
+    def corrida(dados, minimo):  # cada corrida inteira uma vez: linear, sem voltar atrás nas curtas
+        return any(m.end() - m.start() >= minimo for m in re.finditer(rb"\xff+", dados))
+
+    return (linha <= w and corrida(recorte.tobytes(), linha)) or (
+        coluna <= h and corrida(recorte.transpose(Image.Transpose.TRANSPOSE).tobytes(), coluna)
     )

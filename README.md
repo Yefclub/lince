@@ -36,7 +36,7 @@ r.estrutura         # páginas, slides, abas (e quais são ocultas), seções co
 | Tabela nativa com estrutura duvidosa | Recorte da tabela lido pela IA, com os valores nativos como âncora |
 | Campo de formulário (AcroForm) | Valor do campo com o rótulo impresso ao lado dele, sem IA |
 | Fórmula escrita como texto no PDF | Recorte do bloco de fórmulas → LaTeX |
-| Página escaneada ou com texto corrompido | Página lida pela IA (dividida em duas quando densa); no scan com camada de OCR, cada figura (traço fora do texto do OCR que não é só fio de tabela) vai também num recorte com o dobro de pixels |
+| Página escaneada ou com texto corrompido | Página lida pela IA (dividida em duas quando densa); no scan com camada de OCR, cada figura (traço fora do texto do OCR que não é só fio de tabela) vai também num recorte com até o dobro de pixels |
 | Mapas de detalhe lado a lado em volta de um mapa grande | Um recorte por painel, cada um com o título dele |
 | GIF e WebP animados | Quadros em ordem, com origem nas tarefas e limites de extração. JPEG respeita a orientação EXIF antes dos recortes. |
 | TIFF multipágina | Cada página segue em ordem, com origem nos recortes. Se a contagem for interrompida por prazo, teto ou diretório ilegível, a cobertura informa até onde o leitor chegou e registra a pendência |

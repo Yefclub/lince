@@ -303,3 +303,24 @@ def test_detalhe_ampliado_fica_depois_dos_lotes_e_o_teto_corta_ele_primeiro(tmp_
     novas, lotes = agrupar(tarefas, str(tmp_path))
 
     assert lotes and [t["id"] for t in novas] == ["p001", *lotes, "p001-d1"]
+
+
+def test_traco_quase_longo_em_toda_a_figura_custa_linear():
+    """Cada linha e cada coluna com corridas de tinta um pixel mais curtas que o traço mínimo: a busca não volta atrás
+    em cada uma (a regex "\\xff{n,}" custava pixels × n)."""
+    import math
+    import time
+
+    from lince import cobertura_scan
+
+    w, h = 8000, 2000
+    linha, coluna = math.ceil(cobertura_scan.TRACO_MIN * w), math.ceil(cobertura_scan.TRACO_MIN * h)
+    tinta = Image.new("L", (w, h), 0)
+    for x in range(0, w, linha - 1):
+        tinta.paste(255, (x, 0, x + 1, h))
+    for y in range(0, h, coluna - 1):
+        tinta.paste(255, (0, y, w, y + 1))
+    inicio = time.perf_counter()
+
+    assert not cobertura_scan._tem_traco(tinta, (0, 0, w, h))
+    assert time.perf_counter() - inicio < 1
