@@ -846,27 +846,27 @@ def _ficha(
     vao=None,
     texto_antes=False,
     outra_foto=False,
-    giro=0,
     invisivel=False,
     tamanho=10,
+    sem_topo=0,
 ):
     """Foto que cobre a folha inteira (o fundo e o diagrama nos pixels) com `linhas` de texto nativo por cima, em
-    `colunas`, a partir da altura `y0` para baixo; `vao` abre um espaço de 200 pt depois dessa linha."""
+    `colunas`, a partir da altura `y0` para baixo; `vao` = (linha, pontos, colunas) abre um espaço depois dessa linha,
+    nas colunas de índice dado (todas, sem elas); a última coluna começa `sem_topo` linhas abaixo das outras."""
     foto = Image.new("RGB", (612, 792), "black")
     for k in range(6):  # o diagrama com os rótulos desenhados nos pixels, na metade de cima
         foto.paste((200, 160 + k * 10, 40), (60 + k * 80, 80, 120 + k * 80, 300))
     b = io.BytesIO()
     foto.save(b, "PNG")
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
-    if giro:
-        c.setPageRotation(giro)
 
     def texto():
         c.setFillColorRGB(1, 1, 1)
         c.setFont("Helvetica", tamanho)
-        for x in colunas:
-            for k in range(linhas):
-                y = y0 - k * passo - (200 if vao is not None and k > vao else 0)
+        for j, x in enumerate(colunas):
+            for k in range(sem_topo if j == len(colunas) - 1 else 0, linhas):
+                depois, espaco, onde = vao if vao else (linhas, 0, ())
+                y = y0 - k * passo - (espaco if k > depois and (not onde or j in onde) else 0)
                 t = c.beginText(x, y)
                 t.setTextRenderMode(3 if invisivel else 0)
                 t.textLine(f"Linha {k + 1} da prosa da ficha, no fundo.")
@@ -899,7 +899,13 @@ INTEIRA = [0, 0, 612, 792]
         ({"colunas": (60, 310)}, INTEIRA),  # a coluna da direita acaba longe da margem: pode ter conteúdo ao lado
         ({"linhas": 8}, INTEIRA),  # cabeçalho digital curto sobre a foto: a folha não se divide
         ({"colunas": (60,)}, INTEIRA),  # só uma coluna: ao lado dela, a foto pode ter um gráfico nos pixels
-        ({"linhas": 20, "y0": 520, "vao": 6}, INTEIRA),  # vão entre dois parágrafos: pode ter uma foto nos pixels
+        # vão entre dois parágrafos, em qualquer altura: pode ter um gráfico nos pixels
+        ({"linhas": 20, "y0": 480, "vao": (3, 100, ())}, INTEIRA),
+        ({"linhas": 20, "y0": 480, "vao": (6, 100, ())}, INTEIRA),
+        ({"linhas": 20, "y0": 480, "vao": (9, 100, ())}, INTEIRA),
+        ({"linhas": 20, "y0": 480, "vao": (6, 100, (1,))}, INTEIRA),  # só na coluna da direita: uma foto nela
+        ({"linhas": 20, "y0": 480, "sem_topo": 8}, INTEIRA),  # a coluna da direita começa abaixo: a foto em cima
+        ({"linhas": 20, "y0": 480, "vao": (6, 30, ())}, "cima"),  # o espaço entre parágrafos não é vão
         ({"outra_foto": True}, INTEIRA),  # outra imagem na página, com conteúdo dela
         ({"texto_antes": True}, INTEIRA),  # o texto desenhado por baixo da foto: ela o esconde
         ({"invisivel": True}, INTEIRA),  # scan com a camada de OCR invisível
@@ -921,7 +927,9 @@ def test_foto_de_pagina_inteira_dividida_com_a_prosa_vai_so_na_faixa_da_ilustrac
         return
     x0, y0, x1, y1 = tarefa.caixa
     base = ficha.get("y0", 380) - (ficha.get("linhas", 25) - 1) * ficha.get("passo", 14)  # a da última linha
-    assert (x0, x1) == (0, 612) and (y0 > 380 and y1 == 792 if caixa == "cima" else y0 == 0 and y1 < base)
+    assert (x0, x1) == (0, 612) and (
+        y0 > ficha.get("y0", 380) and y1 == 792 if caixa == "cima" else y0 == 0 and y1 < base
+    )
     recorte = Image.open(io.BytesIO(tarefa.imagem)).convert("RGB")
     assert recorte.getcolors(2**24) and not [n for n, cor in recorte.getcolors(2**24) if min(cor) > 200]  # sem prosa
     md = leitor.concluir(plano, {tarefa.id: "Diagrama do observatório"}).markdown
@@ -930,12 +938,16 @@ def test_foto_de_pagina_inteira_dividida_com_a_prosa_vai_so_na_faixa_da_ilustrac
 
 
 def test_pagina_girada_com_foto_de_folha_inteira_vai_inteira(tmp_path):
-    p = tmp_path / "ficha.pdf"
-    _ficha(p, giro=90)
+    import pypdfium2 as pdfium
 
-    (tarefa,) = Leitor().preparar(p).tarefas
+    _ficha(tmp_path / "ficha.pdf")
+    doc = pdfium.PdfDocument(tmp_path / "ficha.pdf")
+    doc[0].set_rotation(90)
+    doc.save(tmp_path / "girada.pdf")
 
-    assert tarefa.caixa[1] == 0 and tarefa.caixa[3] >= 612  # a foto inteira, sem faixa, na página exibida
+    (tarefa,) = Leitor().preparar(tmp_path / "girada.pdf").tarefas
+
+    assert tarefa.caixa == pytest.approx(INTEIRA, abs=1)
 
 
 def test_foto_menor_que_a_folha_fica_com_a_propria_caixa(tmp_path):

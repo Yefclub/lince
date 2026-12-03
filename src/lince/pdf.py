@@ -1895,10 +1895,11 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 # Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa
 # do texto têm cada uma pelo menos um terço da altura. Uma linha de cabeçalho digital sobre um scan não divide a folha.
 FAIXA_LIVRE_MIN = 1 / 3
-# O texto cobre a faixa dele numa grade de 4 colunas por oitavos da altura da folha: um gráfico ou uma foto com legenda
-# nos pixels, ao lado da prosa ou entre dois parágrafos, deixa uma célula sem texto, e a folha vai inteira.
+# O texto cobre a faixa dele em cada uma de 4 colunas, sem vão maior que um décimo da altura da folha: um gráfico ou
+# uma foto com legenda nos pixels, ao lado da prosa ou entre dois parágrafos, abre um vão, e a folha vai inteira. Na
+# ficha do Webb, o maior vão é de 53 pt; um gráfico de barras com os rótulos, de mais de 100.
 FAIXA_COLUNAS = 4
-FAIXA_LINHA_DA_GRADE = 1 / 8
+FAIXA_VAO_MAX = 1 / 10
 FAIXA_BORDA = 0.15  # margem lateral (fração da largura) que o texto pode deixar sem que sobre uma coluna sem texto
 # pontos entre o texto e a faixa (além dos 0,3 do corpo da fonte das descendentes): o recorte ainda ganha a margem de 6
 # de toda região, e o que sobra fica de folga
@@ -1910,8 +1911,8 @@ def _faixa_da_ilustracao(caixa, objs, itens, W, H):
     todo o texto fica de um lado e o outro tem uma faixa de largura total sem texto, cada um com pelo menos
     FAIXA_LIVRE_MIN da altura, a ilustração é essa faixa (com os rótulos que estão nos pixels), e a prosa fica no texto
     nativo. Só com a prova de que a faixa do texto não tem outro conteúdo: uma foto só na página, desenhada antes de
-    todo o texto (o texto por baixo da imagem é o que ela esconde), e o texto cobrindo a faixa dele sem buraco. Na
-    dúvida, a caixa volta como veio."""
+    todo o texto (o texto por baixo da imagem é o que ela esconde), e o texto cobrindo a faixa dele sem vão. Na dúvida,
+    a caixa volta como veio."""
     l, b, r, t = caixa
     if (r - l) * (t - b) < 0.99 * W * H:
         return caixa
@@ -1928,17 +1929,21 @@ def _faixa_da_ilustracao(caixa, objs, itens, W, H):
         return caixa
     if min(x.x for x in texto) > FAIXA_BORDA * W or max(x.x + x.width for x in texto) < (1 - FAIXA_BORDA) * W:
         return caixa
-    passo_x, passo_y = W / FAIXA_COLUNAS, FAIXA_LINHA_DA_GRADE * H
-    linhas = math.ceil((alto - baixo) / passo_y)
-    cheias = set()
-    for x in texto:
-        for coluna in range(max(0, int(x.x // passo_x)), min(FAIXA_COLUNAS - 1, int((x.x + x.width) // passo_x)) + 1):
-            for linha in range(
-                int(max(0, x.y - baixo) // passo_y), int(min(alto - baixo, x.y + x.height - baixo) // passo_y) + 1
-            ):
-                cheias.add((coluna, min(linha, linhas - 1)))
-    if len(cheias) < FAIXA_COLUNAS * linhas:
-        return caixa
+    passo = W / FAIXA_COLUNAS
+    for coluna in range(FAIXA_COLUNAS):
+        # o que cada linha ocupa na altura (das descendentes ao topo), na coluna: o vão entre elas é o que a foto mostra
+        ocupado = sorted(
+            (x.y - 0.3 * x.height, x.y + x.height)
+            for x in texto
+            if x.x < (coluna + 1) * passo and x.x + x.width > coluna * passo
+        )
+        ate = baixo
+        for de, a in ocupado:
+            if de - ate > FAIXA_VAO_MAX * H:
+                return caixa
+            ate = max(ate, a)
+        if alto - ate > FAIXA_VAO_MAX * H:
+            return caixa
     if H - alto >= FAIXA_LIVRE_MIN * H:  # ilustração em cima
         return [0, min(alto + FAIXA_FOLGA, H), W, H]
     if baixo >= FAIXA_LIVRE_MIN * H:  # ilustração embaixo

@@ -10,11 +10,11 @@ Correção que veio da auditoria em PDFs reais (issue 151, ficha do Webb, p. 2).
   tarefa é só a faixa da ilustração, com os rótulos desenhados nos pixels, e a prosa continua no texto nativo.
 - **Quando a faixa vira a tarefa.** Todo o texto tem de ficar de um lado e deixar do outro uma faixa de largura total
   sem texto, cada lado com pelo menos um terço da altura. O texto também tem de cobrir a faixa dele de margem a
-  margem, sem buraco numa grade de quatro colunas por oitavos da altura: onde falta texto, a foto pode ter um gráfico
-  ou uma legenda nos pixels.
+  margem, em cada uma de quatro colunas, sem vão maior que um décimo da altura da folha: no vão, a foto pode ter um
+  gráfico ou uma legenda nos pixels.
 - **A folha continua inteira quando falta essa prova:**
-  - texto espalhado pela folha, numa coluna só ou com um vão entre parágrafos;
+  - texto espalhado pela folha, numa coluna só ou com um vão entre parágrafos ou numa das colunas;
   - outra imagem na página;
   - texto desenhado por baixo da foto, que a esconde;
   - cabeçalho digital curto sobre um scan;
-  - página escaneada e página girada.
+  - scan com a camada de OCR invisível e página girada.
