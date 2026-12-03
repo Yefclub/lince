@@ -497,3 +497,57 @@ def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
     md = Leitor().ler(p).markdown
 
     assert md.index("Desocupação") < md.index("[figura") < md.index("Rendimento")
+
+
+def _mapa_com_detalhes(caminho, rotulos):
+    """Folheto de parque: o mapa grande (foto) no meio, estradas desenhadas por cima dele e, no topo, uma faixa de
+    mapas de detalhe lado a lado, encostados, cada um com o título numa aba preta."""
+    c = canvas.Canvas(str(caminho), pagesize=(792, 1224))
+    imagem = io.BytesIO()
+    Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
+    c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
+    c.setStrokeColorRGB(0.4, 0.4, 0.4)
+    c.setLineWidth(3)
+    c.lines([(60, 120, 400, 1000), (400, 1000, 700, 140)])  # estradas que saem do mapa
+    for k, rotulo in enumerate(rotulos):
+        x = 30 + 244 * k
+        c.setLineWidth(1)
+        # as ruas de cada painel vão até a borda dele, encostadas nas do vizinho
+        c.lines([(x, 990, x + 120, 1080), (x + 120, 1080, x + 244, 1000), (x + 60, 985, x + 180, 1110)])
+        c.circle(x + 120, 1050, 25)
+        if rotulo:
+            c.setFillColorRGB(0, 0, 0)
+            c.rect(x, 1115, 120, 20, stroke=0, fill=1)
+            c.setFillColorRGB(1, 1, 1)
+            _linhas(c, x + 6, 1121, [rotulo], 11, fonte="Helvetica-Bold")
+            c.setFillColorRGB(0, 0, 0)
+            _linhas(c, x + 130, 1000, ["Centro de visitantes", "0 0,5 km"], 7)
+    c.save()
+
+
+def test_mapas_de_detalhe_em_volta_da_foto_viram_um_recorte_por_painel(tmp_path):
+    """O desenho de página inteira em volta do mapa sai (a foto já é lida), mas os mapas de detalhe fora dela não se
+    perdem: um recorte por painel, cada um com o título dele."""
+    p = tmp_path / "mapa.pdf"
+    _mapa_com_detalhes(p, ["Fonte Velha", "Vila do Cânion", "Lago Oeste"])
+
+    tarefas = Leitor().preparar(p).tarefas
+    paineis = sorted((t for t in tarefas if t.tipo == "desenho"), key=lambda t: t.caixa[0])
+
+    assert [t.tipo for t in tarefas].count("imagem") == 1
+    assert len(paineis) == 3
+    for k, t in enumerate(paineis):
+        assert 30 + 244 * k - 8 <= t.caixa[0] and t.caixa[2] <= 30 + 244 * (k + 1) + 8  # o painel, sem o vizinho
+        assert t.caixa[1] >= 950  # nada do mapa grande
+        assert "painéis lado a lado" not in t.instrucao
+
+
+def test_painel_sem_texto_leva_a_faixa_inteira_avisada(tmp_path):
+    """Sem texto num dos painéis, a divisão não se confirma: a faixa vai inteira e a leitura é avisada."""
+    p = tmp_path / "mapa.pdf"
+    _mapa_com_detalhes(p, ["Fonte Velha", "", "Lago Oeste"])
+
+    (faixa,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"]
+
+    assert faixa.caixa[0] <= 30 and faixa.caixa[2] >= 30 + 3 * 244
+    assert "vários painéis lado a lado" in faixa.instrucao

@@ -555,3 +555,40 @@ def faixa_ilustrada(objs, W, H, itens, papeis, imagens):
     if any(x.y + 1 < limite < x.y + x.height - 1 for x in itens if not x.text.startswith("[Image:")):
         return None
     return [0, 0, W, limite], [0, limite, W, H]
+
+
+PAINEL_FOLGA = 10  # pt que um objeto pode invadir o painel vizinho (a foto aparada pela máscara do painel)
+PAINEL_MIN = 0.08  # fração da largura da faixa: abaixo disso, o trecho é a borda entre dois painéis
+PAINEIS_MAX = 8
+
+
+def paineis_lado_a_lado(caixas, faixa, itens):
+    """Divide uma faixa de painéis lado a lado (os mapas de detalhe no topo de um mapa) nas colunas em que nenhum
+    objeto passa de um painel para o outro. Devolve as faixas de x de cada painel, [] quando não há divisa e None
+    quando a divisão é incerta: um painel sem texto (título, escala) ou painéis demais."""
+    l, r = int(faixa[0]), int(faixa[2]) + 1
+    cobre = [0] * (r - l + 1)
+    for g in caixas:
+        a, b = g[0] + PAINEL_FOLGA, g[2] - PAINEL_FOLGA
+        if b <= a:
+            a = b = (g[0] + g[2]) / 2
+        for x in range(max(l, int(a)), min(r, int(b)) + 1):
+            cobre[x - l] += 1
+    trechos, inicio = [], None
+    for k, v in enumerate([*cobre, 0]):
+        if v and inicio is None:
+            inicio = k
+        elif not v and inicio is not None:
+            if k - inicio >= PAINEL_MIN * (r - l):
+                trechos.append((l + inicio, l + k))
+            inicio = None
+    if len(trechos) < 2:
+        return []
+    if len(trechos) > PAINEIS_MAX:
+        return None
+    limites = [faixa[0], *((a[1] + b[0]) / 2 for a, b in zip(trechos, trechos[1:], strict=False)), faixa[2]]
+    paineis = list(zip(limites, limites[1:], strict=False))
+    for a, b in paineis:
+        if not any(a <= x.x + x.width / 2 <= b and faixa[1] <= x.y <= faixa[3] for x in itens):
+            return None
+    return paineis

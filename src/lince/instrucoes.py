@@ -44,6 +44,11 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
                 out += f"\n\nTEXTO NATIVO do recorte {it['n']}:\n<<<\n{it['ancora']}\n>>>"
         return out
     out = prompt + f"\n\nTipo do recorte: {MODOS.get(t['modo'], 'Imagem dentro de um documento.')}"
+    if t.get("vista_inteira"):
+        out += (
+            "\n\nO recorte pode reunir vários painéis lado a lado (mapas de detalhe, quadros): transcreva um painel"
+            " de cada vez, da esquerda para a direita, cada um com o seu título."
+        )
     if t.get("titulo"):
         out += f"\n\n{TITULO.format('')}\n<<<\n{t['titulo']}\n>>>"
     if t.get("ancora"):

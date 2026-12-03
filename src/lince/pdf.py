@@ -32,7 +32,7 @@ from .pdf_colunas import confundidas as colunas_confundidas
 from .pdf_colunas import fundidas as colunas_fundidas
 from .pdf_colunas import refazer as refazer_colunas
 from .pdf_colunas import refazer_em_colunas
-from .pdf_figuras import agrupar_figuras, faixa_ilustrada, paineis_panorama, papel_retangulo
+from .pdf_figuras import agrupar_figuras, faixa_ilustrada, paineis_lado_a_lado, paineis_panorama, papel_retangulo
 from .pdf_formulario import abrir_pdf, campos_visiveis, com_rotulos
 from .pdf_formulas import localizar_formulas
 from .pdf_grade import aplicar as aplicar_grades
@@ -1232,7 +1232,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             regioes.append(("tabela", caixa))
     papeis = col.get("papeis", {})
     imagens = [g for tp, g in regioes if tp == "imagem"]
-    recortes_exatos = set()
+    recortes_exatos, vista_inteira = set(), set()
     panorama = paineis_panorama(objs, W, H, itens_pg, papeis, imagens, _tique)
     if not panorama:
         caminhos_visiveis = col.get("caminhos_visiveis")
@@ -1249,6 +1249,19 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         recortes_exatos = {id(imagem), *(id(g) for g in paineis)}
         regioes = [(tp, imagem if tp == "imagem" else g) for tp, g in regioes]
         figuras = [(g, g, True) for g in paineis]
+    fotos = [rr for tp, rr in regioes if tp == "imagem"]
+    for g, _, _ in figuras if not panorama else ():
+        grandes = [f for f in fotos if _sobrepoe(g, f) > 0.5]
+        if grandes and sum(_area(f) for f in grandes) < ENCOBERTA_MAX * _area(g):
+            # O desenho de página inteira em volta de um mapa sai (a foto já é lida), mas o que fica fora dela (os
+            # mapas de detalhe, a legenda) é figura própria, um recorte por painel.
+            vistas = _fora_das_fotos(objetos_figuras, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
+            vista_inteira.update(id(d) for d, incerta in vistas if incerta)
+            figuras = [*figuras, *((d, d, False) for d, _ in vistas)]
+            # a foto pequena dentro de um painel vai na leitura dele
+            dentro = {id(f) for f in fotos if any(_sobrepoe(f, d) > 0.9 for d, _ in vistas)}
+            regioes = [(tp, rr) for tp, rr in regioes if id(rr) not in dentro]
+            break
     for g, desenho, figura_identificada in figuras:
         _tique()
         if any(_sobrepoe(g, rr) > 0.5 for tp, rr in regioes if tp == "imagem"):
@@ -1586,6 +1599,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "pagina": i,
                         "caixa": visivel,
                         **({"titulo": titulo} if titulo else {}),
+                        **({"vista_inteira": True} if id(cx) in vista_inteira else {}),
                     }
                 )
                 info["regioes"].append(
@@ -1674,6 +1688,45 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
     return ""
 
 
+ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura
+
+
+def _fora_das_fotos(objs, fotos, W, H, itens, fundo, grades):
+    """As figuras feitas só dos objetos que não tocam as fotos, cada uma dividida nos painéis lado a lado que tiver:
+    [(caixa, incerta)]. `incerta`: painéis cuja divisão não se confirma vão juntos, e a leitura é avisada. O recorte
+    que o texto em volta esticou para dentro de uma foto para na borda dela."""
+    soltos = [
+        (tp, g)
+        for tp, g in objs
+        if g[2] - g[0] < 0.95 * W
+        and not any(g[0] < f[2] and g[2] > f[0] and g[1] < f[3] and g[3] > f[1] for f in fotos)
+    ]
+    vistas = []
+    for g, desenho, _ in regioes_vetoriais(soltos, W, H, itens, {}, fundo, grades):
+        desenho = list(desenho)
+        for f in fotos:
+            if g[3] <= f[1]:
+                desenho[3] = min(desenho[3], f[1])
+            elif g[1] >= f[3]:
+                desenho[1] = max(desenho[1], f[3])
+        if any(_sobrepoe(desenho, f) > 0 for f in fotos):
+            continue
+        caixas = [
+            o for _, o in soltos if g[0] - 1 <= o[0] and o[2] <= g[2] + 1 and g[1] - 1 <= o[1] and o[3] <= g[3] + 1
+        ]
+        paineis = paineis_lado_a_lado(caixas, g, itens)
+        if paineis is None:
+            vistas.append((desenho, True))
+            continue
+        if not paineis:
+            vistas.append((desenho, False))
+            continue
+        # cada painel traz o próprio título: a altura é a dos objetos, sem o texto de fora que esticou o recorte
+        limites = [desenho[0], *(b for _, b in paineis[:-1]), desenho[2]]
+        vistas.extend(([a, g[1], b, g[3]], False) for a, b in zip(limites, limites[1:], strict=False))
+    return vistas
+
+
 def _texto_fora(itens, dentro):
     """O texto da página que está fora do recorte de um desenho, para a montagem não tirar do corpo um bloco que pode
     ser de fora dele ("" quando a página só tem o desenho). None quando não cabe no teto: sem a lista inteira, a
@@ -1687,6 +1740,10 @@ def parte_de_tabela(desenho, tabelas) -> bool:
     """O sombreado de colunas, uma parte de uma tabela maior, já vai na leitura dela. O desenho do tamanho da "tabela"
     é o gráfico cujos rótulos o extrator alinhou: fica, e a tabela duvidosa é que sai."""
     return any(_sobrepoe(desenho, t) >= 0.9 and _sobrepoe(t, desenho) <= 0.5 for t in tabelas)
+
+
+def _area(g):
+    return max(0, g[2] - g[0]) * max(0, g[3] - g[1])
 
 
 def _sobrepoe(a, b):
