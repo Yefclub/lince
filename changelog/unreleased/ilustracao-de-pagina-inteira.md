@@ -7,14 +7,15 @@ Correção que veio da auditoria em PDFs reais (issue 151, ficha do Webb, p. 2).
 
 - **A ilustração sai sem a prosa.** Quando a página tem uma foto só, que cobre a folha inteira, com o texto nativo
   por cima, a leitura visual recebia a folha toda: o diagrama, as duas colunas de texto e o QR code juntos. Agora a
-  tarefa é só a faixa da ilustração, com os rótulos desenhados nos pixels, e a prosa continua no texto nativo.
-- **Quando a faixa vira a tarefa.** Todo o texto tem de ficar de um lado e deixar do outro uma faixa de largura total
-  sem texto, cada lado com pelo menos um terço da altura. O texto também tem de cobrir a faixa dele de margem a
-  margem, em cada uma de quatro colunas, sem vão maior que um décimo da altura da folha: no vão, a foto pode ter um
-  gráfico ou uma legenda nos pixels.
-- **A folha continua inteira quando falta essa prova:**
-  - texto espalhado pela folha, numa coluna só ou com um vão entre parágrafos ou numa das colunas;
-  - outra imagem na página;
-  - texto desenhado por baixo da foto, que a esconde;
-  - cabeçalho digital curto sobre um scan;
-  - scan com a camada de OCR invisível e página girada.
+  tarefa pode ser só a faixa da ilustração, com os rótulos desenhados nos pixels, e a prosa continua no texto nativo.
+- **Quando a faixa vira a tarefa.** A foto tem de ser a única imagem da página e vir antes de todo o texto. Todo o
+  texto tem de ficar de um lado, deixando do outro uma faixa de largura total sem texto, cada lado com pelo menos um
+  terço da altura.
+- **Os pixels atrás da prosa decidem.** Na faixa do texto, fora das linhas, conta-se quanto da foto destoa do fundo:
+  - com conteúdo (um gráfico, uma foto com legenda, uma tira na margem), a folha vai inteira;
+  - com desenho de fundo, como a planta atrás da prosa do Webb, a faixa vai, e o que ficou atrás do texto entra nas
+    pendências como não lido;
+  - com fundo liso, a faixa vai, sem pendência.
+- **A folha continua inteira** com o texto espalhado pela folha, outra imagem na página (mesmo pequena), o texto
+  desenhado por baixo da foto, um cabeçalho digital curto sobre um scan, o scan com a camada de OCR invisível e a
+  página girada.

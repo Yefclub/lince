@@ -1306,7 +1306,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     l = min(l, min(x.x for x in cruzam))
                     r = max(r, max(x.x + x.width for x in cruzam))
             if not (eh_ocr or rotacao):
-                l, b, r, t = _faixa_da_ilustracao([l, b, r, t], objs, itens_pg, W, H)
+                (l, b, r, t), aviso = _faixa_da_ilustracao([l, b, r, t], objs, itens_pg, W, H, col["fundo"])
+                if aviso:
+                    pendentes.append(f"página {i + 1}: {aviso}")
             regioes.append(("imagem", [l, b, r, t]))
     registro = [(m, x.text) for m, x in ocultos]
     # Texto que o extrator descartou (ex.: modo de renderização invisível) mas a camada de texto tem:
@@ -1895,60 +1897,84 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 # Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa
 # do texto têm cada uma pelo menos um terço da altura. Uma linha de cabeçalho digital sobre um scan não divide a folha.
 FAIXA_LIVRE_MIN = 1 / 3
-# O texto cobre a faixa dele em cada uma de 4 colunas, sem vão maior que um décimo da altura da folha: um gráfico ou
-# uma foto com legenda nos pixels, ao lado da prosa ou entre dois parágrafos, abre um vão, e a folha vai inteira. Na
-# ficha do Webb, o maior vão é de 53 pt; um gráfico de barras com os rótulos, de mais de 100.
-FAIXA_COLUNAS = 4
-FAIXA_VAO_MAX = 1 / 10
-FAIXA_BORDA = 0.15  # margem lateral (fração da largura) que o texto pode deixar sem que sobre uma coluna sem texto
+# O que a foto mostra na faixa do texto, fora das linhas: a fração dos pixels que destoam do fundo (mais de
+# FAIXA_CONTRASTE níveis de cinza da mediana). Acima de FAIXA_CONTEUDO_MAX é conteúdo (um gráfico, uma foto com
+# legenda: 17% ou mais nos casos medidos) e a folha vai inteira; abaixo de FAIXA_FUNDO_MAX é fundo liso. No meio (os
+# traços de planta e o texto decorativo atrás da prosa do Webb, 2%), a faixa vai e o resto vira pendência.
+FAIXA_CONTRASTE = 64
+FAIXA_CONTEUDO_MAX = 0.05
+FAIXA_FUNDO_MAX = 0.005
 # pontos entre o texto e a faixa (além dos 0,3 do corpo da fonte das descendentes): o recorte ainda ganha a margem de 6
 # de toda região, e o que sobra fica de folga
 FAIXA_FOLGA = 12
 
 
-def _faixa_da_ilustracao(caixa, objs, itens, W, H):
-    """A foto que cobre a folha inteira, com o texto nativo por cima, vai inteira para a IA, que relê a prosa. Quando
-    todo o texto fica de um lado e o outro tem uma faixa de largura total sem texto, cada um com pelo menos
-    FAIXA_LIVRE_MIN da altura, a ilustração é essa faixa (com os rótulos que estão nos pixels), e a prosa fica no texto
-    nativo. Só com a prova de que a faixa do texto não tem outro conteúdo: uma foto só na página, desenhada antes de
-    todo o texto (o texto por baixo da imagem é o que ela esconde), e o texto cobrindo a faixa dele sem vão. Na dúvida,
-    a caixa volta como veio."""
+def _faixa_da_ilustracao(caixa, objs, itens, W, H, fundo):
+    """(caixa, aviso). A foto que cobre a folha inteira, com o texto nativo por cima, vai inteira para a IA, que relê a
+    prosa. Quando a página tem só essa foto, desenhada antes de todo o texto (o texto por baixo da imagem é o que ela
+    esconde), e todo o texto fica de um lado, deixando do outro uma faixa de largura total sem texto, cada um com pelo
+    menos FAIXA_LIVRE_MIN da altura, a ilustração é essa faixa (com os rótulos que estão nos pixels), e a prosa fica no
+    texto nativo. Os pixels da faixa do texto, fora das linhas (`fundo`, a página renderizada), decidem: com conteúdo, a
+    caixa volta como veio; com desenho de fundo, o aviso diz que ele não foi lido; liso, nada a dizer."""
     l, b, r, t = caixa
     if (r - l) * (t - b) < 0.99 * W * H:
-        return caixa
+        return caixa, None
     fotos = [k for k, (tipo, _) in enumerate(objs) if tipo == c.FPDF_PAGEOBJ_IMAGE]
     textos = [k for k, (tipo, _) in enumerate(objs) if tipo == c.FPDF_PAGEOBJ_TEXT]
     if len(fotos) != 1 or not textos or fotos[0] > min(textos):
-        return caixa
+        return caixa, None
     texto = [x for x in itens if x.width > 0 and x.height > 0 and x.text.strip() and not x.text.startswith("[Image:")]
     if not texto:
-        return caixa
+        return caixa, None
     baixo = min(x.y - 0.3 * x.height for x in texto)
     alto = max(x.y + x.height for x in texto)
     if alto - baixo < FAIXA_LIVRE_MIN * H:
-        return caixa
-    if min(x.x for x in texto) > FAIXA_BORDA * W or max(x.x + x.width for x in texto) < (1 - FAIXA_BORDA) * W:
-        return caixa
-    passo = W / FAIXA_COLUNAS
-    for coluna in range(FAIXA_COLUNAS):
-        # o que cada linha ocupa na altura (das descendentes ao topo), na coluna: o vão entre elas é o que a foto mostra
-        ocupado = sorted(
-            (x.y - 0.3 * x.height, x.y + x.height)
-            for x in texto
-            if x.x < (coluna + 1) * passo and x.x + x.width > coluna * passo
-        )
-        ate = baixo
-        for de, a in ocupado:
-            if de - ate > FAIXA_VAO_MAX * H:
-                return caixa
-            ate = max(ate, a)
-        if alto - ate > FAIXA_VAO_MAX * H:
-            return caixa
+        return caixa, None
     if H - alto >= FAIXA_LIVRE_MIN * H:  # ilustração em cima
-        return [0, min(alto + FAIXA_FOLGA, H), W, H]
-    if baixo >= FAIXA_LIVRE_MIN * H:  # ilustração embaixo
-        return [0, 0, W, max(baixo - FAIXA_FOLGA, 0)]
-    return caixa
+        faixa = [0, min(alto + FAIXA_FOLGA, H), W, H]
+    elif baixo >= FAIXA_LIVRE_MIN * H:  # ilustração embaixo
+        faixa = [0, 0, W, max(baixo - FAIXA_FOLGA, 0)]
+    else:
+        return caixa, None
+    destoa = _fora_do_fundo(fundo, texto, baixo, alto, W, H)
+    if destoa > FAIXA_CONTEUDO_MAX:
+        return caixa, None
+    if destoa > FAIXA_FUNDO_MAX:
+        return faixa, "o desenho da foto atrás do texto não foi lido: a leitura visual ficou com a ilustração"
+    return faixa, None
+
+
+def _fora_do_fundo(fundo, texto, baixo, alto, W, H) -> float:
+    """A fração dos pixels da página renderizada entre `baixo` e `alto`, fora das linhas de `texto`, que destoam da
+    mediana deles em mais de FAIXA_CONTRASTE níveis de cinza."""
+    from PIL import Image, ImageDraw
+
+    e = fundo.width / W
+    topo = int((H - alto) * e)
+    faixa = fundo.convert("L").crop((0, topo, fundo.width, int((H - baixo) * e) + 1))
+    mascara = Image.new("L", faixa.size, 255)
+    desenho = ImageDraw.Draw(mascara)
+    for x in texto:  # a linha inteira, das descendentes ao topo, com um pixel de folga do antisserrilhado
+        desenho.rectangle(
+            (
+                x.x * e - 1,
+                (H - x.y - x.height) * e - topo - 1,
+                (x.x + x.width) * e + 1,
+                (H - x.y + 0.3 * x.height) * e - topo + 1,
+            ),
+            fill=0,
+        )
+    contagem = faixa.histogram(mask=mascara)
+    total = sum(contagem)
+    if not total:
+        return 0.0
+    acumulado, mediana = 0, 0
+    for nivel, n in enumerate(contagem):
+        acumulado += n
+        if 2 * acumulado >= total:
+            mediana = nivel
+            break
+    return sum(n for nivel, n in enumerate(contagem) if abs(nivel - mediana) > FAIXA_CONTRASTE) / total
 
 
 ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura
