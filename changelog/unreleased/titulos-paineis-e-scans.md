@@ -33,7 +33,8 @@ Correções da auditoria em documentos reais (issues 150 e 151).
   legenda deixa de ser tarefa de tabela; e, quando a divisão em painéis não se confirma, a faixa vai inteira e a
   leitura é avisada de que há vários painéis.
 - **Rótulo vertical da capa.** O rótulo grande escrito na vertical, na margem ("NASA facts"), sai do meio da prosa
-  e vai inteiro num bloco no fim da página; a frase que ele partia volta a ser um parágrafo só.
+  e vai inteiro num bloco no fim da página; a frase que ele partia volta a ser um parágrafo só. Na página hostil, com
+  milhares de rótulos verticais, eles ficam onde o extrator os pôs e o corte vai para as pendências.
 - **Figura de página escaneada ampliada.** Na página escaneada com camada de OCR, as figuras (o traço fora das
   caixas de texto do OCR que não é só fio de tabela ou régua) vão também num recorte com até o dobro de pixels, depois da
   página inteira, que continua com todos os pixels e na mesma resolução. A leitura do recorte complementa a da
