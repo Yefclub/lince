@@ -440,3 +440,43 @@ def test_quadro_de_notas_da_tabela_nao_e_fundo_de_layout():
     assert _fundo_de_layout(de_cima, 0, objs, textos)
     lista = ["1) " + texto for texto in NOTAS]  # o item de lista numerada não é marca de nota
     assert _fundo_de_layout(de_cima, 0, [(caminho, de_cima)], _caixa_de_texto(de_cima, lista))
+
+
+def test_grafico_leva_o_titulo_da_secao_acima_da_prosa(tmp_path):
+    """O título da seção fica fora do recorte (há um parágrafo entre ele e o gráfico) e vai na instrução da leitura;
+    o gráfico logo abaixo de outro não herda o título de cima, e o cabeçalho corrido não é título."""
+    p = tmp_path / "secao.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 72, 770, ["Boletim trimestral do trabalho"], 14, fonte="Helvetica-Bold")
+    _linhas(c, 160, 690, ["Taxa de desocupação"], 16, fonte="Helvetica-Bold")
+    _linhas(c, 160, 670, CORPO, 8)
+    _grafico(c, 160, 440, "", quadro_interno=False)
+    _grafico(c, 160, 200, "Rendimento médio real", quadro_interno=False)
+    c.save()
+
+    desenhos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"), key=lambda t: -t.caixa[3])
+
+    assert len(desenhos) == 2
+    assert "TÍTULO DA SEÇÃO acima do recorte, fora da imagem" in desenhos[0].instrucao
+    assert "<<<\nTaxa de desocupação\n>>>" in desenhos[0].instrucao
+    assert "TÍTULO DA SEÇÃO" not in desenhos[1].instrucao
+
+
+def test_titulo_da_secao_vai_no_lote_com_o_numero_do_recorte(tmp_path):
+    """No lote, o título acompanha o número do recorte dele, e só ele."""
+    from lince.agrupamento import agrupar
+    from lince.instrucoes import instrucao
+
+    (tmp_path / "ia").mkdir()
+    tarefas = []
+    for k in range(3):
+        Image.new("RGB", (300, 120), (40 * k, 90, 160)).save(tmp_path / "ia" / f"t{k}.png")
+        tarefas.append(
+            {"id": f"t{k}", "modo": "desenho", "ancora": ""} | ({"titulo": "Taxa de juros"} if k == 1 else {})
+        )
+
+    (lote,), _ = agrupar(tarefas, str(tmp_path))
+    texto = instrucao(lote)
+
+    assert "TÍTULO DA SEÇÃO acima do recorte 2, fora da imagem" in texto and "<<<\nTaxa de juros\n>>>" in texto
+    assert texto.count("TÍTULO DA SEÇÃO") == 1

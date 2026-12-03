@@ -1573,6 +1573,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 linha_acima = acima[0].text.strip()[:ANCORA_MAX] if acima else ""
                 # e a linha antes dela: a frase que fecha o parágrafo acima da figura pode se repetir na página
                 anterior = next((x.text.strip() for x in acima if x.y > acima[0].y + acima[0].height / 2), "")
+                titulo = (
+                    _titulo_acima(itens, cx, [o for _, o in regioes if o is not cx], H) if tipo == "desenho" else ""
+                )
                 tarefas.append(
                     {
                         "id": tid,
@@ -1580,6 +1583,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "ancora": ancora[:3000],
                         "pagina": i,
                         "caixa": visivel,
+                        **({"titulo": titulo} if titulo else {}),
                     }
                 )
                 info["regioes"].append(
@@ -1626,6 +1630,44 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
 
 ANCORA_MAX = 80  # caracteres da linha acima da figura que a montagem procura para pôr a figura depois dela
 TEXTO_FORA_MAX = 20_000  # caracteres do texto fora de um desenho guardados para a conferência dos rótulos
+TITULO_DISTANCIA = 120  # pt acima do desenho em que o título da seção ainda é dele (um parágrafo curto no meio)
+TITULO_TAMANHO = 1.15  # fonte maior que a do corpo por este fator faz a linha ser título
+
+
+def _titulo_acima(itens, caixa, outras, H):
+    """O título da seção logo acima de um desenho, na coluna dele: o recorte não leva a prosa entre os dois, e sem o
+    título o modelo não sabe de que é o gráfico. Para em outra figura no caminho, que tem o próprio título; o
+    cabeçalho corrido, a linha que começa fora do desenho e o rótulo numérico não são título."""
+    l, _, r, t = caixa
+    if not itens:
+        return ""
+    # a fonte do corpo é a da letra mediana: os rótulos curtos de um gráfico são muitos itens e poucas letras
+    tamanhos = sorted((x.font_size, len(x.text)) for x in itens)
+    metade, corpo = sum(n for _, n in tamanhos) / 2, tamanhos[-1][0]
+    for tamanho, n in tamanhos:
+        metade -= n
+        if metade <= 0:
+            corpo = tamanho
+            break
+    linhas = sorted(
+        (x for x in itens if x.y >= t and x.x < r and x.x + x.width > l and x.text.strip()), key=lambda x: x.y
+    )
+    for x in linhas:
+        if x.y - t > TITULO_DISTANCIA or x.y + x.height > (1 - BORDA) * H:
+            return ""
+        if any(o[0] < r and o[2] > l and t <= o[1] and o[3] <= x.y for o in outras):
+            return ""
+        if x.font_size < corpo * TITULO_TAMANHO:
+            continue
+        mesma = sorted((y for y in linhas if abs(y.y - x.y) < x.height / 2), key=lambda y: y.x)
+        texto = " ".join(y.text.strip() for y in mesma)
+        if (
+            not l - 20 <= mesma[0].x <= (l + r) / 2
+            or sum(ch.isalpha() for ch in texto) < len(texto.replace(" ", "")) / 2
+        ):
+            return ""
+        return texto[:ANCORA_MAX]
+    return ""
 
 
 def _texto_fora(itens, dentro):
