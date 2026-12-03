@@ -95,3 +95,21 @@ def test_balao_nao_e_conector():
     )
 
     assert legados.fluxos_ppt(_OleFalso(slide), len(slide)) == {1: [("A", "→", "B", "Sim")]}
+
+
+def test_caixas_de_texto_aninhadas_custam_linear():
+    """Cada caixa de texto dentro da anterior, por 4,8 MB: a forma é lida sem copiar o resto do stream a cada nível
+    (eram 107 s)."""
+    import time
+
+    niveis = 600_000
+    b = bytearray()
+    for k in range(niveis):
+        b += struct.pack("<HHI", 0x000F, 0xF00D, 8 * (niveis - k) + 8)  # contêiner de caixa de texto
+    b += struct.pack("<HHI", 0x0002, 0xF00A, 8) + struct.pack("<II", 1, 0)  # a forma, com o spid 1
+    inicio = time.perf_counter()
+
+    forma = legados._forma(bytes(b), 0, len(b), legados.Orcamento(len(b)))
+
+    assert time.perf_counter() - inicio < 5
+    assert forma[0] == 1

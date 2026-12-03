@@ -573,12 +573,13 @@ def _forma(b, i, fim, orcamento):
     """(spid, tipo, caixa (esquerda, topo, direita, base), texto, seta no começo, seta no fim) de um SpContainer."""
     spid = tipo = caixa = None
     textos, setas, pilha = [], {_SETA_INICIO: 0, _SETA_FIM: 0}, [(i, fim)]
+    vista = memoryview(b)  # sem cópia: a fatia de cada contêiner aninhado copiaria o resto do stream a cada nível
     while pilha:
         j, fim_j = pilha.pop()
         while j + 8 <= fim_j:
             orcamento.gastar(8)
             ver, t, n = struct.unpack_from("<HHI", b, j)
-            dados = b[j + 8 : min(j + 8 + n, fim_j)]
+            dados = vista[j + 8 : min(j + 8 + n, fim_j)]
             if t == _FSP and len(dados) >= 4:
                 tipo, spid = ver >> 4, struct.unpack_from("<I", dados)[0]
             elif t == _FOPT:
@@ -597,7 +598,9 @@ def _forma(b, i, fim, orcamento):
             elif t in (_TEXTO_UTF16, _TEXTO_BYTES):
                 orcamento.gastar(len(dados))
                 textos.append(
-                    dados[: 2 * _CELULA_TEXTO_MAX].decode("utf-16-le" if t == _TEXTO_UTF16 else "cp1252", "replace")
+                    bytes(dados[: 2 * _CELULA_TEXTO_MAX]).decode(
+                        "utf-16-le" if t == _TEXTO_UTF16 else "cp1252", "replace"
+                    )
                 )
             elif ver & 0xF == _CONTEINER and t == _CAIXA_DE_TEXTO:
                 pilha.append((j + 8, min(j + 8 + n, fim_j)))
@@ -681,6 +684,7 @@ def tabelas_ppt(o, teto) -> tuple[list[list[list[str]]], bool]:
 
 def _formas_do_grupo(b, i, fim, formas, orcamento):
     """(esquerda, topo, direita, base, texto) de cada forma filha direta do grupo."""
+    vista = memoryview(b)  # sem cópia por registro, como em `_forma`
     while i + 8 <= fim:
         orcamento.gastar(8)
         ver, tipo, tam = struct.unpack_from("<HHI", b, i)
@@ -693,12 +697,12 @@ def _formas_do_grupo(b, i, fim, formas, orcamento):
                 while j + 8 <= fim_j:
                     orcamento.gastar(8)
                     v, t, n = struct.unpack_from("<HHI", b, j)
-                    dados = b[j + 8 : min(j + 8 + n, fim_j)]
+                    dados = vista[j + 8 : min(j + 8 + n, fim_j)]
                     if t == _ANCORA_FILHA and len(dados) >= 16:
                         ancora = struct.unpack_from("<iiii", dados)
                     elif t in (_TEXTO_UTF16, _TEXTO_BYTES):
                         orcamento.gastar(len(dados))
-                        bruto = dados[: 2 * _CELULA_TEXTO_MAX]
+                        bruto = bytes(dados[: 2 * _CELULA_TEXTO_MAX])
                         textos.append(bruto.decode("utf-16-le" if t == _TEXTO_UTF16 else "cp1252", "replace"))
                     elif v & 0xF == _CONTEINER and t == _CAIXA_DE_TEXTO:
                         pilha.append((j + 8, min(j + 8 + n, fim_j)))
