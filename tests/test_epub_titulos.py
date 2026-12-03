@@ -84,3 +84,56 @@ def test_epub2_ganha_os_titulos_do_toc_ncx_no_nivel_do_aninhamento(tmp_path):
 
     for titulo in ("# Introdução", "# Resultados", "## Receita", "## Despesa"):
         assert titulo in titulos
+
+
+def test_epub_de_outro_produtor_conserva_titulo_chamado_section(tmp_path):
+    """ "Section 2" só é a entrada de enchimento no EPUB do libepubgen; noutro, é o título da seção."""
+    p = tmp_path / "relatorio.epub"
+    _epub2(p, [("Section 1", []), ("Section 2", [])], titulo="Unknown Title")
+
+    md = lince.ler(p).markdown
+
+    assert {"# Section 1", "# Section 2"} <= set(_titulos(md))
+
+
+def test_epub3_tira_os_titulos_do_nav_do_sumario_e_nao_dos_marcos(tmp_path):
+    """O documento de navegação traz outros nav além do sumário (landmarks, page-list): os títulos vêm do toc."""
+    p = tmp_path / "livro.epub"
+    ops = 'xmlns:epub="http://www.idpf.org/2007/ops"'
+    nav = (
+        f'<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml" {ops}><head><title>n</title></head><body>'
+        '<nav epub:type="landmarks"><ol><li><a href="s.xhtml">Apresentação</a></li></ol></nav>'
+        '<nav epub:type="toc"><ol><li><a href="s.xhtml">Introdução</a></li>'
+        '<li><a href="s.xhtml">Resultados</a></li></ol></nav></body></html>'
+    )
+    corpo = "".join(
+        f"<p>{t}</p><p>Texto de {t} com algumas palavras.</p>" for t in ("Apresentação", "Introdução", "Resultados")
+    )
+    with zipfile.ZipFile(p, "w") as z:
+        z.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OPS/c.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            "</container>",
+        )
+        z.writestr(
+            "OPS/c.opf",
+            '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="u">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Livro</dc:title>'
+            '<dc:identifier id="u">x</dc:identifier><dc:language>pt</dc:language></metadata><manifest>'
+            '<item id="s" href="s.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>'
+            '<spine><itemref idref="s"/></spine></package>',
+        )
+        z.writestr("OPS/nav.xhtml", nav)
+        z.writestr(
+            "OPS/s.xhtml",
+            '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>s</title></head>'
+            f"<body>{corpo}</body></html>",
+        )
+
+    titulos = _titulos(lince.ler(p).markdown)
+
+    assert "# Introdução" in titulos and "# Resultados" in titulos
+    assert not [t for t in titulos if "Apresentação" in t]

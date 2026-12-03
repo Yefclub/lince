@@ -1387,8 +1387,10 @@ def _texto_comparavel(texto):
     return " ".join(re.sub(r"[*_`\\]", "", texto).split())
 
 
-_TITULOS_DE_ENCHIMENTO = {"Unknown Title"}  # o dc:title que o libepubgen (LibreOffice) grava quando não há título
-_SECAO_SEM_NOME = re.compile(r"Section \d+")  # a entrada do sumário que o libepubgen põe na seção sem título
+# Do libepubgen (LibreOffice), só no pacote que ele gerou: o dc:title que grava quando não há título e a entrada do
+# sumário que põe na seção sem título. Noutro EPUB, "Section 2" pode ser título de verdade.
+_TITULOS_DE_ENCHIMENTO = {"Unknown Title"}
+_SECAO_SEM_NOME = re.compile(r"Section \d+")
 TITULO_DO_DOCUMENTO = 1.5  # vezes a letra do corpo: o primeiro parágrafo desse tamanho é o título do documento
 
 
@@ -1420,12 +1422,19 @@ def _titulos_epub(path):
         pasta = posixpath.dirname(raiz_opf)
         caminho = lambda href: posixpath.normpath(posixpath.join(pasta, unquote(href)))  # noqa: E731
         titulo = next((e.text or "" for e in opf.iter() if e.tag.endswith("}title")), "").strip()
-        enchimento = titulo if titulo in _TITULOS_DE_ENCHIMENTO else ""
+        libepubgen = any(
+            e.tag.endswith("}meta") and e.get("name") == "generator" and "libepubgen" in (e.get("content") or "")
+            for e in opf.iter()
+        )
+        enchimento = titulo if libepubgen and titulo in _TITULOS_DE_ENCHIMENTO else ""
         itens = {e.get("id"): e for e in opf.iter() if e.tag.endswith("}item")}
         entradas = []  # (profundidade, texto)
         nav = next((e for e in itens.values() if "nav" in (e.get("properties") or "").split()), None)
         if nav is not None and (doc := xml(caminho(nav.get("href") or ""))) is not None:
-            for ol in (e for e in doc.iter() if e.tag.endswith("}nav")):
+            navs = [e for e in doc.iter() if e.tag.endswith("}nav")]
+            # o sumário é o nav de epub:type "toc"; os outros (landmarks, page-list) não são títulos
+            sumario = [e for e in navs if "toc" in (e.get("{http://www.idpf.org/2007/ops}type") or "").split()]
+            for ol in sumario or navs[:1]:
 
                 def descer(lista, nivel):
                     for li in (f for f in lista if f.tag.endswith("}li")):
@@ -1486,7 +1495,7 @@ def _titulos_epub(path):
         achados.append((1, titulo_doc))
     deslocamento = 1 if titulo_doc else 0
     for nivel, texto in entradas:
-        if texto and not _SECAO_SEM_NOME.fullmatch(texto) and texto != titulo_doc:
+        if texto and not (libepubgen and _SECAO_SEM_NOME.fullmatch(texto)) and texto != titulo_doc:
             achados.append((min(nivel + deslocamento, 6), texto))
     corte = None
     if len(achados) > TITULOS_MAX:
