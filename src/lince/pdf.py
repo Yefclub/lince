@@ -1897,11 +1897,14 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 # Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa
 # do texto têm cada uma pelo menos um terço da altura. Uma linha de cabeçalho digital sobre um scan não divide a folha.
 FAIXA_LIVRE_MIN = 1 / 3
-# O que a foto mostra na faixa do texto, fora das linhas: a fração dos pixels que destoam do fundo (mais de
-# FAIXA_CONTRASTE níveis de cinza da mediana). Acima de FAIXA_CONTEUDO_MAX é conteúdo (um gráfico, uma foto com
-# legenda: 17% ou mais nos casos medidos) e a folha vai inteira; abaixo de FAIXA_FUNDO_MAX é fundo liso. No meio (os
-# traços de planta e o texto decorativo atrás da prosa do Webb, 2%), a faixa vai e o resto vira pendência.
-FAIXA_CONTRASTE = 64
+# O que a foto mostra na faixa do texto, fora das linhas: a fração dos pixels que destoam do fundo, em mais de
+# FAIXA_CONTRASTE níveis em algum dos canais R, G e B (da mediana de cada canal; a cor conta, não só o brilho: uma
+# nebulosa escura sobre o preto, um gráfico pastel sobre o papel). Conteúdo mais apagado do que isso não se distingue
+# do fundo. Acima de FAIXA_CONTEUDO_MAX é conteúdo (um gráfico, uma foto com legenda: 11% ou mais nos casos medidos) e
+# a folha vai inteira; abaixo de FAIXA_FUNDO_MAX é fundo liso. No meio (os traços de planta e o texto decorativo atrás
+# da prosa do Webb, 2,5%) a faixa vai e o resto vira pendência: ali também cai um conteúdo pequeno e compacto, como um
+# retrato de 60 pt, que fica registrado como não lido em vez de levar a prosa de volta para a leitura visual.
+FAIXA_CONTRASTE = 32
 FAIXA_CONTEUDO_MAX = 0.05
 FAIXA_FUNDO_MAX = 0.005
 # pontos entre o texto e a faixa (além dos 0,3 do corpo da fonte das descendentes): o recorte ainda ganha a margem de 6
@@ -1946,12 +1949,12 @@ def _faixa_da_ilustracao(caixa, objs, itens, W, H, fundo):
 
 def _fora_do_fundo(fundo, texto, baixo, alto, W, H) -> float:
     """A fração dos pixels da página renderizada entre `baixo` e `alto`, fora das linhas de `texto`, que destoam da
-    mediana deles em mais de FAIXA_CONTRASTE níveis de cinza."""
-    from PIL import Image, ImageDraw
+    mediana deles em mais de FAIXA_CONTRASTE níveis em algum canal de cor."""
+    from PIL import Image, ImageChops, ImageDraw
 
     e = fundo.width / W
     topo = int((H - alto) * e)
-    faixa = fundo.convert("L").crop((0, topo, fundo.width, int((H - baixo) * e) + 1))
+    faixa = fundo.convert("RGB").crop((0, topo, fundo.width, int((H - baixo) * e) + 1))
     mascara = Image.new("L", faixa.size, 255)
     desenho = ImageDraw.Draw(mascara)
     for x in texto:  # a linha inteira, das descendentes ao topo, com um pixel de folga do antisserrilhado
@@ -1964,17 +1967,22 @@ def _fora_do_fundo(fundo, texto, baixo, alto, W, H) -> float:
             ),
             fill=0,
         )
-    contagem = faixa.histogram(mask=mascara)
-    total = sum(contagem)
+    contagem = faixa.histogram(mask=mascara)  # 256 níveis de R, depois de G, depois de B
+    total = sum(contagem[:256])
     if not total:
         return 0.0
-    acumulado, mediana = 0, 0
-    for nivel, n in enumerate(contagem):
-        acumulado += n
-        if 2 * acumulado >= total:
-            mediana = nivel
-            break
-    return sum(n for nivel, n in enumerate(contagem) if abs(nivel - mediana) > FAIXA_CONTRASTE) / total
+    medianas = []
+    for canal in range(3):
+        acumulado = 0
+        for nivel, n in enumerate(contagem[256 * canal : 256 * (canal + 1)]):
+            acumulado += n
+            if 2 * acumulado >= total:
+                medianas.append(nivel)
+                break
+    # a maior diferença de canal de cada pixel para o fundo
+    diferenca = ImageChops.difference(faixa, Image.new("RGB", faixa.size, tuple(medianas)))
+    maior = ImageChops.lighter(ImageChops.lighter(*diferenca.split()[:2]), diferenca.split()[2])
+    return sum(maior.histogram(mask=mascara)[FAIXA_CONTRASTE + 1 :]) / total
 
 
 ENCOBERTA_MAX = 0.8  # fração do desenho coberta pelas fotos: acima disso, o que sobra fora delas é moldura

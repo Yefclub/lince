@@ -900,6 +900,7 @@ EMBAIXO = (500, 720)  # o diagrama na metade de baixo da foto
         ({"linhas": 50, "y0": 760}, INTEIRA, False),  # o texto ocupa a folha
         ({"linhas": 8}, INTEIRA, False),  # cabeçalho digital curto sobre a foto: a folha não se divide
         ({"no_fundo": [(250, 450, 355, 700, CINZA)]}, INTEIRA, False),  # foto na calha entre as colunas
+        ({"no_fundo": [(250, 450, 355, 700, (0, 0, 50))]}, INTEIRA, False),  # foto escura na calha: a cor conta
         ({"no_fundo": [(4, 430, 56, 760, CINZA)]}, INTEIRA, False),  # tira na margem
         ({"no_fundo": [(60, 520, 560, 600, CINZA)]}, INTEIRA, False),  # gráfico atrás das linhas, entre elas
         ({"outra_foto": True}, INTEIRA, False),  # outra imagem na página, mesmo pequena
