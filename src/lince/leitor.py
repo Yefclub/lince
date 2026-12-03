@@ -21,6 +21,7 @@ import anydoc
 from ._prazo import LIMITE, prazo_restante
 from ._trava import PDFIUM
 from .agrupamento import LADO, agrupar, distribuir_lotes, resposta_aproveitavel
+from .blocos import blocos
 from .cache import Cache, chave
 from .conferencia_visual import avisos_transcricao, potencias
 from .estrutura import indice, secoes
@@ -531,13 +532,15 @@ def _resultado(pasta, plano, respostas, cobertura, usos, conferir_vazias):
     texto e dos metadados, estrutura."""
 
     pendencias_montagem = []
+    posicoes = {}  # onde ficou cada leitura no texto da última montagem, para os blocos da estrutura
 
     def montado(respostas):  # o texto e os metadados com estas respostas
         pendencias_montagem.clear()
+        posicoes.clear()
         if plano["tipo"] == "imagem":
             md = "\n\n".join(partes_da_imagem(plano, respostas))
             return md, dict(plano.get("meta_arquivo") or {})
-        md = montar(pasta, respostas, pendencias_montagem)
+        md = montar(pasta, respostas, pendencias_montagem, posicoes)
         return md, json.loads(Path(f"{pasta}/metadados.json").read_text(encoding="utf-8"))
 
     posicao = {t["id"]: k for k, t in enumerate(plano.get("tarefas", []))}
@@ -590,6 +593,27 @@ def _resultado(pasta, plano, respostas, cobertura, usos, conferir_vazias):
         r.estrutura["imagens"] = imagens
     if plano["tipo"] == "pdf" and (visuais := _paginas_visuais(plano, lidos, cobertura.pendentes)):
         r.estrutura["paginas_visuais"] = visuais
+    if posicoes.get("leituras") is not None:  # sem as posições confirmadas, a lista sairia com trechos errados
+        try:
+            lista, cortada, sem_caixas = blocos(
+                r.markdown,
+                plano,
+                lidos,
+                posicoes["leituras"],
+                posicoes.get("bordas"),
+                r.estrutura,
+                posicoes.get("extras"),
+            )
+        except Exception as e:  # noqa: BLE001 — a lista é complemento da estrutura: sem ela, a leitura segue igual
+            logging.getLogger("lince").warning(
+                "blocos da estrutura não montados: %s: %s", type(e).__name__, str(e)[:200]
+            )
+        else:
+            r.estrutura["blocos"] = lista
+            if cortada:
+                r.estrutura["blocos_cortados"] = True
+            if sem_caixas:
+                r.estrutura["caixas_cortadas"] = True
     return r
 
 

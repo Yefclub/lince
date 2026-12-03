@@ -291,6 +291,42 @@ def test_contrato_de_perfis_lado_a_lado(api, tmp_path):
     ]
 
 
+def test_contrato_dos_blocos_do_office_e_do_rodape(api, tmp_path):
+    """Blocos com `aba`, com `slide` e o rodapé corrido sem trecho (`trecho: null`) passam pelo contrato."""
+    import openpyxl
+    from pptx import Presentation
+
+    wb = openpyxl.Workbook()
+    wb.active.title = "Norte"
+    wb.active.append(["Mês", "Vendas"])
+    wb.create_sheet("Sul").append(["Mês", "Vendas"])
+    planilha = tmp_path / "abas.xlsx"
+    wb.save(planilha)
+    deck = Presentation()
+    deck.slides.add_slide(deck.slide_layouts[5]).shapes.title.text = "Resultado"
+    apresentacao = tmp_path / "deck.pptx"
+    deck.save(apresentacao)
+    anual = tmp_path / "anual.pdf"
+    c = canvas.Canvas(str(anual), pagesize=A4)
+    for n in range(1, 5):
+        c.setFont("Helvetica", 11)
+        for k, linha in enumerate([f"Resultados da unidade {n} no ano, com as metas cumpridas e o orçamento",
+                                   "executado dentro do previsto, sem atraso nas obras nem nas compras."]):  # fmt: skip
+            c.drawString(72, 700 - 14 * k, linha)
+        c.setFont("Helvetica", 8)
+        c.drawString(480, 40, f"Página {n} de 4")
+        c.showPage()
+    c.save()
+    arquivos = [(f.name, f.read_bytes()) for f in (planilha, apresentacao, anual)]
+
+    itens = conforme(enviar(api, arquivos, {**A, **ESPERA}), "/v1/sessoes", "post").json()["itens"]
+
+    blocos = {x["nome"]: x["resultado"]["estrutura"]["blocos"] for x in itens}
+    assert {b.get("aba") for b in blocos["abas.xlsx"]} == {"Norte", "Sul"}
+    assert {b.get("slide") for b in blocos["deck.pptx"]} == {1}
+    assert [b["pagina"] for b in blocos["anual.pdf"] if b["trecho"] is None] == [1, 2, 3, 4]
+
+
 def test_pedido_recusado_devolve_a_vaga(api, pdf):
     for _ in range(PENDENTES_POR_CLIENTE + 10):  # se a vaga vazasse, viria 429
         assert enviar(api, ("sem_extensao", pdf), A).status_code == 400
@@ -829,6 +865,90 @@ def test_montagem_tem_teto_de_trabalho_no_documento_e_nas_respostas(api, monkeyp
     assert _montar(api, {"plano": plano, "respostas": {"t": "x" * 11}}).status_code == 413
 
 
+@pytest.mark.parametrize(
+    "pagina",
+    [
+        {"linhas": [["a", 1, 2, 3]]},  # sem o topo da caixa
+        {"linhas": [[1, 1, 2, 3, 4]]},  # sem o texto
+        {"linhas": [["a", 1, 2, 3, 4]] * 2_001},  # acima do teto da página
+        {"fora": "x" * 10_001},
+        {"tamanho": [0, 792]},  # a caixa dividiria por zero
+        {"rotacao": 45},
+    ],
+)
+def test_plano_com_posicoes_fora_da_forma_e_recusado(api, pagina):
+    """As posições que os blocos da estrutura leem são conferidas como o resto do plano: 422, nunca 500."""
+    import hashlib
+
+    import lince.servidor as srv
+    from lince.tipos import Plano
+
+    cliente = hashlib.sha256(b"token-a").hexdigest()[:16]
+    segredo = api.app.state.servico.segredo(cliente)
+    base = {"i": 0, "rota": "nativa", "md": "a", "regioes": [], "tamanho": [612, 792], "linhas": [["a", 1, 2, 3, 4]]}
+    estado = {"tipo": "pdf", "paginas": [base | pagina]}
+
+    valido = {"tipo": "pdf", "paginas": [base]}
+
+    r = _montar(api, {"plano": srv.selar(segredo, cliente, Plano([], estado, [])), "respostas": {}})
+
+    assert r.status_code == 422 and r.json()["type"] == "urn:lince:erro:plano-invalido"
+    assert (
+        _montar(api, {"plano": srv.selar(segredo, cliente, Plano([], valido, [])), "respostas": {}}).status_code == 200
+    )
+
+
+def test_linhas_com_posicao_tem_teto_no_documento(api, monkeypatch):
+    import hashlib
+
+    import lince.blocos
+    import lince.servidor as srv
+    from lince.tipos import Plano
+
+    monkeypatch.setattr(lince.blocos, "LINHAS_DOCUMENTO_MAX", 3)
+    cliente = hashlib.sha256(b"token-a").hexdigest()[:16]
+    segredo = api.app.state.servico.segredo(cliente)
+    pagina = {"rota": "nativa", "md": "a", "regioes": [], "tamanho": [612, 792], "linhas": [["a", 1, 2, 3, 4]] * 2}
+    estado = {"tipo": "pdf", "paginas": [pagina | {"i": 0}, pagina | {"i": 1}]}  # cada página cabe; o todo, não
+
+    r = _montar(api, {"plano": srv.selar(segredo, cliente, Plano([], estado, [])), "respostas": {}})
+
+    assert r.status_code == 422 and "linhas" in r.json()["detail"]
+    monkeypatch.setattr(lince.blocos, "LINHAS_DOCUMENTO_MAX", 4)
+    assert (
+        _montar(api, {"plano": srv.selar(segredo, cliente, Plano([], estado, [])), "respostas": {}}).status_code == 200
+    )
+
+
+def test_plano_grande_demais_pelas_linhas_perde_so_as_caixas(api, monkeypatch):
+    """As linhas com posição só servem às caixas dos blocos: quando são elas que passam o plano do teto, saem do plano
+    e o documento monta inteiro, com as caixas nulas e o corte em `caixas_cortadas`."""
+    import hashlib
+
+    import lince.servidor as srv
+    from lince.tipos import Plano
+
+    cliente = hashlib.sha256(b"token-a").hexdigest()[:16]
+    segredo = api.app.state.servico.segredo(cliente)
+    linhas = [[f"Parágrafo {k} do relatório.", 72, 700 - k, 400, 712 - k] for k in range(300)]
+    md = "\n\n".join(ln[0] for ln in linhas)
+    pagina = {"i": 0, "rota": "nativa", "md": md, "regioes": [], "tamanho": [612, 792], "linhas": linhas}
+    estado = {"tipo": "pdf", "paginas": [pagina, {"i": 1, "rota": "nativa", "md": "fim", "regioes": []}]}
+    inteiro = len(json.dumps(estado, ensure_ascii=False).encode())
+    monkeypatch.setattr(srv, "PLANO_MAX", inteiro - 1)
+
+    r = _montar(api, {"plano": srv.selar(segredo, cliente, Plano([], estado, [])), "respostas": {}})
+
+    assert r.status_code == 200
+    corpo = r.json()
+    assert "Parágrafo 299 do relatório." in corpo["markdown"]
+    assert corpo["estrutura"]["caixas_cortadas"] is True
+    assert {b["caixa"] for b in corpo["estrutura"]["blocos"]} == {None}
+    monkeypatch.setattr(srv, "PLANO_MAX", 10)
+    with pytest.raises(ValueError, match="acima do teto"):
+        srv.selar(segredo, cliente, Plano([], estado, []))
+
+
 def test_texto_hostil_nao_custa_quadratico_na_montagem():
     import time
 
@@ -1180,13 +1300,23 @@ def test_estrutura_do_pdf_traz_o_indice_e_as_paginas_visuais_no_contrato(tmp_pat
 
     r = enviar(api, ("relatorio.pdf", p.read_bytes()), {**A, **ESPERA})
 
-    estrutura = conforme(r, "/v1/sessoes", "post").json()["itens"][0]["resultado"]["estrutura"]
+    resultado = conforme(r, "/v1/sessoes", "post").json()["itens"][0]["resultado"]
+    estrutura = resultado["estrutura"]
     assert estrutura["indice"]["fonte"] == "sumario"
     assert [(x["titulo"], x["pagina"], x["pagina_fim"]) for x in estrutura["indice"]["itens"]] == [
         ("Introdução", 1, 1),
         ("Resultados", 2, 2),
     ]
     assert estrutura["paginas_visuais"] == [{"pagina": 2, "conteudo": ["imagem"], "alertas": ["nao_lida"]}]
+    # os blocos, no contrato: o trecho de cada um no Markdown e a caixa da imagem que ficou sem leitura
+    blocos = estrutura["blocos"]
+    assert [(b["pagina"], b["tipo"], b["origem"], b["estado"]) for b in blocos] == [
+        (1, "titulo", "nativo", "lida"),
+        (2, "titulo", "nativo", "lida"),
+        (2, "imagem", "visao", "nao_lida"),
+    ]
+    assert [resultado["markdown"][slice(*b["trecho"])] for b in blocos[:2]] == ["## Introdução", "## Resultados"]
+    assert 0.05 < blocos[2]["caixa"][0] <= 60 / A4[0] + 0.01  # o recorte da imagem, com a margem dele
 
 
 def test_tiff_multipagina_preparo_e_montagem_http(api):

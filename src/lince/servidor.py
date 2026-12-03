@@ -557,6 +557,17 @@ def selar(segredo: bytes, cliente: str, plano, kid: str = "") -> str:
     corpo = {"v": 1, "c": cliente, "t": time.time(), "estado": plano.estado, "pendentes": plano.pendentes,
              "tarefas": [t.id for t in plano.tarefas]}  # fmt: skip
     texto = json.dumps(corpo, ensure_ascii=False).encode()
+    paginas = plano.estado.get("paginas", [])
+    if len(texto) > PLANO_MAX and any("linhas" in p or "fora" in p for p in paginas):
+        # as linhas com posição só dão as caixas dos blocos: sem elas o plano cabe, e o corte fica em caixas_cortadas
+        sem = [
+            {k: v for k, v in p.items() if k not in ("linhas", "fora")} | {"linhas_cortadas": True}
+            if "linhas" in p or "fora" in p
+            else p
+            for p in paginas
+        ]
+        corpo["estado"] = {**plano.estado, "paginas": sem}
+        texto = json.dumps(corpo, ensure_ascii=False).encode()
     if len(texto) > PLANO_MAX:  # a montagem recusaria: falha já aqui, antes de quem chama pagar as leituras
         raise ValueError(f"plano de {len(texto) // 2**20} MB, acima do teto de {PLANO_MAX // 2**20} MB da montagem")
     dados = base64.urlsafe_b64encode(zlib.compress(texto, 6)).decode()
@@ -663,10 +674,30 @@ def _conferir_estado(e):
     ):
         raise ValueError("lotes")
     lista(e.get("paginas", []), dict, PLANO_PAGINAS_MAX, "paginas")
-    trabalho = 0
+    from .blocos import FORA_MAX, LINHAS_DOCUMENTO_MAX, LINHAS_MAX
+
+    trabalho, posicionadas = 0, 0
     for p in e.get("paginas", []):
         if not isinstance(p.get("md", ""), str) or p.get("rota") not in ("nativa", "regioes", "pagina"):
             raise ValueError("página")
+        # o que os blocos da estrutura leem: as linhas com posição, o texto sem posição e o tamanho e o giro da página
+        lista(p.get("linhas", []), list, LINHAS_MAX, "linhas")
+        posicionadas += len(p.get("linhas", []))
+        if posicionadas > LINHAS_DOCUMENTO_MAX or not all(
+            len(ln) == 5 and isinstance(ln[0], str) and all(isinstance(v, (int, float)) for v in ln[1:])
+            for ln in p.get("linhas", [])
+        ):
+            raise ValueError("linhas com posição fora da forma ou demais no documento")
+        if not isinstance(p.get("fora", ""), str) or len(p.get("fora", "")) > FORA_MAX:
+            raise ValueError("texto sem posição")
+        tamanho = p.get("tamanho", [1, 1])
+        if (
+            not isinstance(tamanho, list)
+            or len(tamanho) != 2
+            or not all(isinstance(v, (int, float)) and v > 0 for v in tamanho)
+            or p.get("rotacao", 0) not in (0, 90, 180, 270)
+        ):
+            raise ValueError("tamanho ou giro da página")
         lista(p.get("regioes", []), dict, PLANO_TAREFAS_MAX, "regiões")
         lista(p.get("tabelas", []), str, PLANO_TAREFAS_MAX, "tabelas")
         lista(p.get("formulas", []), str, PLANO_TAREFAS_MAX, "fórmulas")
