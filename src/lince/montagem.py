@@ -217,6 +217,18 @@ def _titulo_igual(bloco, titulo):
     return re.sub(r"\*\*", "", _texto_do_bloco(bloco)).strip() == " ".join(titulo.split())
 
 
+def _ultimo_da_secao(blocos, achados, secao, alvo):
+    """Dos blocos `achados` (índices), o último da seção que começa no bloco `secao` e vai até o título seguinte; sem
+    nenhum nela, o primeiro depois dela; sem nenhum depois, `alvo`. Título é o bloco com # ou todo em negrito, o mesmo
+    que `_titulo_igual` aceita como o da seção."""
+    seguinte = next(
+        (k for k in range(secao + 1, len(blocos)) if re.match(r"#{1,6} |\*\*[^*\n]+\*\*$", blocos[k].strip())),
+        len(blocos),
+    )
+    dela = [k for k in achados if secao <= k < seguinte]
+    return dela[-1] if dela else next((k for k in achados if k >= secao), alvo)
+
+
 def _cobre_tabela(nativo, visual):
     """Confere as linhas por célula e as notas por parágrafo antes de trocar a âncora nativa."""
     if max(len(nativo), len(visual)) > 128_000:
@@ -474,11 +486,7 @@ def montar(pasta, respostas, pendentes=None):
                         (k for k, b in enumerate(limpos) if r.get("secao") and _titulo_igual(b, r["secao"])), None
                     )
                     if len(achados) > 1 and secao is not None:
-                        seguinte = next(
-                            (k for k in range(secao + 1, len(limpos)) if re.match(r"#{1,6} ", limpos[k])), len(limpos)
-                        )
-                        dela = [k for k in achados if secao <= k < seguinte]
-                        alvo = dela[-1] if dela else next((k for k in achados if k >= secao), alvo)
+                        alvo = _ultimo_da_secao(limpos, achados, secao, alvo)
                     break
             inserir.setdefault(alvo, []).append(bloco_ia(r["tarefa"], "figura"))
         paginas.append((cab, limpos, inserir))

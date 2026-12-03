@@ -3,6 +3,7 @@
 import io
 import re
 
+import pytest
 from PIL import Image
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
@@ -816,3 +817,15 @@ def test_rotulo_dobrado_nao_mexe_no_mesmo_numero_na_prosa(tmp_path):
     md = Leitor().concluir(Leitor().preparar(p), {}).markdown
 
     assert "Em 2020 o preço" in md
+
+
+@pytest.mark.parametrize("titulo", ["## Rendimento", "**Rendimento**"])
+def test_secao_da_figura_termina_no_titulo_seguinte_com_ou_sem_marca(titulo):
+    """A seção da figura vai até o título seguinte, com # ou só em negrito (o mesmo que acha o começo dela): o parágrafo
+    igual da seção de baixo não puxa a figura para lá."""
+    from lince.montagem import _ultimo_da_secao
+
+    igual = "não apresentou variação significativa."
+    blocos = ["**Desocupação**", igual, igual, titulo, igual]
+
+    assert _ultimo_da_secao(blocos, [1, 2, 4], 0, 4) == 2
