@@ -691,6 +691,7 @@ def _folha(raiz, ilegiveis) -> dict:
 
 _ABERTOS = "abertos"  # na folha: {id: (elemento, declarações da folha)} do que um controle abre
 _ABERTO_POR_CONTROLE = "escondido pela folha e aberto por controle da página (mantido no texto)"
+TEXTO_ABERTO_PALAVRAS = 200  # do texto aberto por controle, só o começo vai ao registro: o plano guarda 500 caracteres
 
 
 def _abertos_por_controle(raiz) -> set:
@@ -716,9 +717,11 @@ def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
     árvore, o SVG só mostra texto que ficou no corpo. Em `svgs` (opcional) fica, para cada <svg> mais externo, se ele
     herda o invisível do HTML."""
     ocultos, raiz_px = [], 16.0
-    pilha = [(raiz, 16.0, False, None)]  # (elemento, fonte herdada em px, invisível, <svg> mais externo ou None)
+    # (elemento, fonte herdada em px, invisível, <svg> mais externo ou None, dentro de um aberto por controle já
+    # registrado: o texto dele já está no registro do ancestral)
+    pilha = [(raiz, 16.0, False, None, False)]
     while pilha:
-        el, px, invisivel, dono = pilha.pop()
+        el, px, invisivel, dono, registrado = pilha.pop()
         if not isinstance(el.tag, str):
             continue
         dono = dono if dono is not None or el.tag != "svg" else el
@@ -740,13 +743,14 @@ def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
             if ilegiveis is not None and aviso not in ilegiveis:
                 ilegiveis.append(aviso)
         tecnica = None
-        if (aberto := (folha or {}).get(_ABERTOS, {}).get(id(el))) and aberto[0] is el:
+        if not registrado and (aberto := (folha or {}).get(_ABERTOS, {}).get(id(el))) and aberto[0] is el:
             try:
                 fechado = _efetivas(el, em_svg, px, raiz_px, aberto[1])
             except ValueError:
                 fechado = {}
             if fechado.get("display") == "none" or fechado.get("visibility") == "esconde":
-                if conteudo := " ".join(el.text_content().split()):
+                registrado = True  # só o mais externo: o texto dos de dentro já vai com o dele
+                if conteudo := " ".join(el.text_content().split()[:TEXTO_ABERTO_PALAVRAS]):
                     ocultos.append((_ABERTO_POR_CONTROLE, conteudo))
         if el.get("hidden") is not None and not em_svg and efetivas.get("display") != "outro":
             tecnica = "atributo hidden"  # display do autor vence o hidden; revert volta a ele; no SVG não vale
@@ -816,7 +820,7 @@ def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
                 if (t := getattr(dono_texto, campo)) and t.strip():
                     ocultos.append((tecnica, " ".join(t.split())))
                     setattr(dono_texto, campo, None)
-        pilha.extend((f, px, invisivel, dono) for f in reversed(list(el)))
+        pilha.extend((f, px, invisivel, dono, registrado) for f in reversed(list(el)))
     return ocultos
 
 

@@ -758,3 +758,22 @@ def test_aba_ativa_que_a_folha_mostra_nao_vira_texto_oculto(tmp_path):
 
     assert "Aba visível." in r.markdown
     assert "texto_oculto_removido" not in r.metadados
+
+
+def test_abertos_por_controle_aninhados_sao_registrados_uma_vez(tmp_path):
+    """Cadeias de elementos aninhados, cada um aberto por um link vazio: só o mais externo vai ao registro (o texto
+    dos de dentro já está nele). Registrar cada um guardava o texto da cadeia N vezes (962 MB num HTML de 2,5 MB)."""
+    import time
+
+    def cadeia(c, n):
+        return "".join(f"<a href='#c{c}-{k}'></a><div class='z' id='c{c}-{k}'>t{k} " for k in range(n)) + "</div>" * n
+
+    folha = "<style>.z{display:none}</style>"
+    (registro,) = _ler_html(tmp_path, cadeia(0, 3), folha).metadados["texto_oculto_removido"]
+    assert registro["texto"] == "t0 t1 t2"
+    inicio = time.perf_counter()
+
+    r = _ler_html(tmp_path, "".join(cadeia(c, 1_500) for c in range(20)), folha)
+
+    assert time.perf_counter() - inicio < 10
+    assert "t1000" in r.markdown
