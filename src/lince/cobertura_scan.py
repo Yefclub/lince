@@ -4,7 +4,7 @@ import re
 from itertools import groupby
 from statistics import median
 
-from PIL import Image, ImageChops, ImageFilter
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 from .texto import lixo
 
@@ -182,15 +182,80 @@ def figuras_do_scan(imagem, textos, tique):
                 caixas.remove(b)
                 juntou = True
                 break
-    figuras = [
-        [x * DETALHE_CELULA for x in caixa]
-        for n, *caixa in sorted(caixas, reverse=True)
-        if _tem_traco(imagem, [x * DETALHE_CELULA for x in caixa])
-        and (caixa[2] - caixa[0]) * DETALHE_CELULA >= 0.12 * w
-        and (caixa[3] - caixa[1]) * DETALHE_CELULA >= 0.06 * h
-        and (caixa[2] - caixa[0]) * (caixa[3] - caixa[1]) * DETALHE_CELULA**2 <= DETALHE_AREA_MAX * w * h
-    ]
-    return [[l, t, min(w, r), min(h, b)] for l, t, r, b in figuras[:DETALHES_MAX]]
+    figuras = []
+    for _, *caixa in sorted(caixas, reverse=True):
+        caixa = [x * DETALHE_CELULA for x in caixa]
+        if (
+            len(figuras) < DETALHES_MAX
+            and caixa[2] - caixa[0] >= 0.12 * w
+            and caixa[3] - caixa[1] >= 0.06 * h
+            and (caixa[2] - caixa[0]) * (caixa[3] - caixa[1]) <= DETALHE_AREA_MAX * w * h
+            and _tem_traco(imagem, caixa)
+            and _desenho_alem_das_reguas(imagem, caixa, textos, tique)
+        ):
+            figuras.append(caixa)
+    return [[l, t, min(w, r), min(h, b)] for l, t, r, b in figuras]
+
+
+REGUA_LONGA = 60  # px da imagem ampliada (~15 pt): corrida reta de tinta, contínua ou pontilhada, que é régua
+REGUA_GROSSA = 12  # px: a régua é mais fina que isso no outro sentido; a barra de um gráfico, não
+_PONTILHADO = rb"(?:\x00{1,14}[^\x00]{1,20}){8,}\x00{1,14}"  # ponto de até ~3,5 pt e espaço de até 5 pt, oito vezes
+DESENHO_CELULA = 8  # px: célula em que se mede a tinta que sobra
+DESENHO_DENSA = 64  # média da célula (0–255) com 25% de tinta: traço de verdade, não farelo de letra ou de ponto
+DESENHO_AREA_MIN = 0.012  # fração das células da figura com traço denso; tabela riscada e perfil pontilhado ficam
+# abaixo de 1% (o farelo das letras que o OCR não cobriu), figura do USGS e do NBS acima de 1,5%
+DESENHO_TRACO_MIN, DESENHO_PARTE_MIN = 100, 0.2  # ou: células densas e fração da tinta fora das réguas
+
+
+def _corridas(dados, minimo, pontilhado):
+    """Os mesmos bytes, 255 onde a tinta (0) está numa corrida de `minimo` px ou mais na linha, 0 no resto."""
+    saida = bytearray(len(dados))
+    padrao = (_PONTILHADO + b"|" if pontilhado else b"") + rb"\x00{%d,}" % minimo
+    for m in re.finditer(padrao, dados):
+        saida[m.start() : m.end()] = b"\xff" * (m.end() - m.start())
+    return bytes(saida)
+
+
+def _desenho_alem_das_reguas(imagem, caixa, textos, tique):
+    """A área tem desenho que não é só texto e régua: tirados o texto do OCR, as linhas retas finas (horizontais e
+    verticais, contínuas ou pontilhadas), sobra traço denso (curva, diagonal, mancha de foto ou de
+    mapa). A tabela riscada e o perfil de poço com linhas pontilhadas, que a leitura da página já traz inteiros, não
+    valem um recorte ampliado lido de novo."""
+    l, t, r, b = caixa
+    recorte = imagem.crop(caixa).convert("L").point([0] * 160 + [255] * 96)  # 0 é tinta
+    desenho = ImageDraw.Draw(recorte)
+    for tl, tt, tr, tb in textos:
+        if tl < r and tr > l and tt < b and tb > t:
+            folga = 0.2 * (tb - tt)  # a franja dos glifos que a caixa do OCR não cobre
+            desenho.rectangle((tl - l - folga, tt - t - folga, tr - l + folga, tb - t + folga), fill=255)
+    tique()
+    w, h = recorte.size
+    # uma coluna branca a mais separa as linhas, para a corrida de uma não emendar na outra
+    linhas = Image.new("L", (w + 1, h), 255)
+    linhas.paste(recorte)
+    colunas = Image.new("L", (h + 1, w), 255)
+    colunas.paste(recorte.transpose(Image.Transpose.TRANSPOSE))
+
+    def mascara(img, minimo, pontilhado, transposta):
+        m = Image.frombytes("L", img.size, _corridas(img.tobytes(), minimo, pontilhado))
+        return int.from_bytes(
+            (m.transpose(Image.Transpose.TRANSPOSE) if transposta else m).crop((0, 0, w, h)).tobytes()
+        )
+
+    horizontal, grossa_h = mascara(linhas, REGUA_LONGA, True, False), mascara(linhas, REGUA_GROSSA, False, False)
+    tique()
+    vertical, grossa_v = mascara(colunas, REGUA_LONGA, True, True), mascara(colunas, REGUA_GROSSA, False, True)
+    tique()
+    tudo = (1 << (8 * w * h)) - 1
+    tinta = int.from_bytes(recorte.tobytes()) ^ tudo
+    regua = (horizontal & ~grossa_v) | (vertical & ~grossa_h)  # o cruzamento de duas sobra, mas é pouca tinta
+    resto = tinta & ~regua & tudo
+    sobra = Image.frombytes("L", (w, h), resto.to_bytes(w * h))
+    celulas = sobra.resize((max(1, w // DESENHO_CELULA), max(1, h // DESENHO_CELULA)), Image.Resampling.BOX)
+    densas = sum(celulas.histogram()[DESENHO_DENSA:])
+    if densas >= DESENHO_AREA_MIN * celulas.width * celulas.height:
+        return True
+    return densas >= DESENHO_TRACO_MIN and resto.bit_count() >= DESENHO_PARTE_MIN * tinta.bit_count()
 
 
 TRACO_MIN = 0.15  # fração do lado da figura: o traço contínuo mais longo de um eixo, curva, moldura ou foto

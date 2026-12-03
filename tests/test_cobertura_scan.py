@@ -177,15 +177,24 @@ def test_scan_misto_consumo_da_linha_digital_fica_na_faixa_certa(tmp_path):
         assert r.markdown.strip().endswith(texto)
 
 
-def _scan_com_grafico(arquivo, grafico=True):
+def _scan_com_grafico(arquivo, grafico=True, tabela=False):
     """Página escaneada (imagem da folha inteira) com a camada invisível de OCR sobre as linhas de texto e, à direita,
-    um gráfico pequeno, só traço: eixos e uma curva."""
+    um gráfico pequeno, só traço: eixos e uma curva. `tabela`: as linhas ficam numa tabela riscada (moldura, régua
+    entre as linhas e entre as colunas), com uma linha pontilhada depois de cada texto, como num perfil de poço."""
     imagem = Image.new("RGB", (1500, 2400), "white")
     desenho = ImageDraw.Draw(imagem)
     fonte = ImageFont.load_default(size=30)
     linhas = [f"Nível do poço {n} medido em campo no trimestre." for n in range(12)]
     for n, linha in enumerate(linhas):
         desenho.text((60, 120 + 60 * n), linha, font=fonte, fill="black")
+        if tabela:
+            for x in range(800, 1300, 18):
+                desenho.rectangle((x, 145 + 60 * n, x + 5, 150 + 60 * n), fill="black")
+            desenho.line([(40, 108 + 60 * n), (1440, 108 + 60 * n)], fill="black", width=3)
+    if tabela:
+        desenho.rectangle((40, 108, 1440, 108 + 60 * len(linhas)), outline="black", width=4)
+        for x in (780, 1320):
+            desenho.line([(x, 108), (x, 108 + 60 * len(linhas))], fill="black", width=3)
     if grafico:
         desenho.line([(900, 1500), (900, 2100), (1400, 2100)], fill="black", width=4)
         desenho.line(
@@ -229,3 +238,50 @@ def test_scan_so_de_texto_nao_ganha_detalhe(tmp_path):
     _scan_com_grafico(arquivo, grafico=False)
 
     assert len(Leitor(agrupar=False).preparar(arquivo).tarefas) == 1
+
+
+def test_tabela_riscada_de_scan_nao_vira_detalhe(tmp_path):
+    """Réguas e linhas pontilhadas em volta do texto do OCR são tabela: a página inteira já a traz, e ampliá-la seria
+    ler a mesma tabela duas vezes. O gráfico ao lado dela continua ampliado."""
+    so_tabela, com_grafico = tmp_path / "tabela.pdf", tmp_path / "tabela_grafico.pdf"
+    _scan_com_grafico(so_tabela, grafico=False, tabela=True)
+    _scan_com_grafico(com_grafico, tabela=True)
+
+    assert len(Leitor(agrupar=False).preparar(so_tabela).tarefas) == 1
+    pagina, detalhe = Leitor(agrupar=False).preparar(com_grafico).tarefas
+    assert detalhe.caixa[1] < 120  # o gráfico, embaixo da tabela
+
+
+def test_detalhe_de_um_documento_nao_tira_a_pagina_de_outro_na_sessao(tmp_path, monkeypatch):
+    """O detalhe ampliado é complemento da página: sai de uma cota própria da sessão. O primeiro documento leva página
+    e detalhe; o segundo ainda leva a página, e o detalhe dele, sem cota, fica nas pendências como detalhe."""
+    from starlette.testclient import TestClient
+    from test_servidor import ESPERA, A, conforme, enviar
+
+    import lince.servidor as srv
+
+    monkeypatch.setattr(srv, "DOCS_SIMULTANEOS", 1)
+    monkeypatch.setattr(srv, "TAREFAS_EMBUTIDAS_POR_SESSAO", 2)
+    monkeypatch.setattr(srv, "DETALHES_EMBUTIDOS_POR_SESSAO", 1)
+    arquivo = tmp_path / "scan.pdf"
+    _scan_com_grafico(arquivo)
+    api = TestClient(srv.criar_app(["token-a"]))
+    s = enviar(api, [("a.pdf", arquivo.read_bytes()), ("b.pdf", arquivo.read_bytes())], {**A, **ESPERA}, modo="tarefas")
+    primeiro, segundo = conforme(s, "/v1/sessoes", "post").json()["itens"]
+
+    assert [t["id"] for t in primeiro["resultado"]["tarefas"]] == ["p001-r1", "p001-r1-d1"]
+    assert [t["id"] for t in segundo["resultado"]["tarefas"]] == ["p001-r1"]
+    assert "página 1: detalhe ampliado não lido (teto de 1 detalhe da sessão)" in segundo["resultado"]["pendentes"]
+
+
+def test_detalhe_sem_leitura_fica_nas_pendencias_sem_marcar_figura_pendente(tmp_path):
+    arquivo = tmp_path / "scan.pdf"
+    _scan_com_grafico(arquivo)
+    leitor = Leitor(agrupar=False)
+    plano = leitor.preparar(arquivo)
+    pagina, detalhe = plano.tarefas
+
+    r = leitor.concluir(plano, {pagina.id: "Texto da página com o gráfico do nível do poço."})
+
+    assert "pendente" not in r.markdown and "Texto da página com o gráfico" in r.markdown
+    assert f"{detalhe.id}: sem resposta" in " ".join(r.cobertura.pendentes)

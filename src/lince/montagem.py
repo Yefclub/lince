@@ -381,8 +381,10 @@ def montar(pasta, respostas, pendentes=None):
         cab = f"<!-- página {p['i'] + 1} · {p['rota']} -->"
         if tid := p.get("ocr_da_imagem"):
             visual = lido(tid)
-            # os recortes ampliados das figuras do scan vêm depois da página inteira
-            partes_ocr = [cab, bloco_ia(tid, "figura"), *(bloco_ia(d, "figura") for d in p.get("detalhes", []))]
+            # os recortes ampliados das figuras do scan vêm depois da página inteira; o que não foi lido fica só nas
+            # pendências: a figura já está na leitura da página
+            detalhes = [bloco_ia(d, "figura") for d in p.get("detalhes", []) if lido(d)]
+            partes_ocr = [cab, bloco_ia(tid, "figura"), *detalhes]
             if not visual or not _cobre_ocr(p["md"], visual):
                 partes_ocr.append(p["md"])
                 if visual and pendentes is not None:

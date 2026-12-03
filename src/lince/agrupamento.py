@@ -24,8 +24,8 @@ def agrupar(tarefas, pasta, max_itens=12):
         fonte = ImageFont.load_default(size=22)  # sem DejaVu (Windows, macOS): a fonte embutida do Pillow
     pequenas, resto = [], []
     for t in tarefas:
-        if t["modo"] in ("pagina", "tabela"):
-            resto.append(t)
+        if t["modo"] in ("pagina", "tabela") or t.get("detalhe") or t.get("vista_inteira"):
+            resto.append(t)  # o detalhe e os painéis lado a lado levam instrução própria, que a folha não leva
             continue
         with Image.open(f"{pasta}/ia/{t['id']}.png") as imagem:
             w, h = imagem.size

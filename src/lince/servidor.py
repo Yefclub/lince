@@ -41,6 +41,8 @@ from . import codigo as codigo_doc
 from .cache import CacheComEscopo, CacheRedis
 from .leitor import FORMATOS, VERSAO, Leitor, pendencias_do_teto
 from .limites import (
+    DETALHES_EMBUTIDOS_POR_SESSAO,
+    DETALHES_POR_SESSAO,
     RETIDOS_POR_TOKEN,
     TAREFAS_EMBUTIDAS_POR_DOCUMENTO,
     TAREFAS_EMBUTIDAS_POR_SESSAO,
@@ -290,7 +292,7 @@ class Servico:
     # ---------------------------------------------------------------- leitura
     def _ler(self, doc):
         sessao = doc["sessao"]
-        estado, reservadas = "falhou", 0
+        estado, reservadas = "falhou", {}
         rotulo = ROTULO.set(f" (sessão {sessao['id']}, documento {doc['id']})")  # na linha de log da fase 1 do PDF
         try:
             if sessao.get("apagada"):
@@ -338,8 +340,9 @@ class Servico:
             doc["erro"] = f"{type(e).__name__}: {str(e)[:300]}"
             if reservadas:  # o documento não entregou as tarefas (plano grande demais, por exemplo): a cota volta
                 with self.trava:
-                    sessao["tarefas"] -= reservadas
-                reservadas = 0  # devolvida: o finally não devolve de novo
+                    for cota, n in reservadas.items():
+                        sessao[cota] -= n
+                reservadas = {}  # devolvida: o finally não devolve de novo
         finally:
             ROTULO.reset(rotulo)
             Path(doc["arquivo"]).unlink(missing_ok=True)
@@ -361,7 +364,8 @@ class Servico:
                     doc["erro"] = f"o resultado não pôde ser guardado: {type(e).__name__}: {str(e)[:200]}"
                     if reservadas:  # as tarefas não foram entregues: a cota da sessão volta
                         with self.trava:
-                            sessao["tarefas"] -= reservadas
+                            for cota, n in reservadas.items():
+                                sessao[cota] -= n
             if guardado is None:  # sem resultado, as imagens dele também não ficam
                 _sem_imagens(doc)
             with self.trava:
@@ -378,22 +382,41 @@ class Servico:
     def _teto_da_sessao(self, sessao, plano, pasta_imagens=None):
         """Tira do plano as tarefas além do que sobra do teto da sessão (limites.py), com o motivo nas pendências, pelas
         páginas, e as imagens delas da pasta. Os documentos do lote são preparados em paralelo: a conta da sessão é
-        feita sob a trava. Devolve quantas tarefas reservou, para o documento que falhar depois devolver a cota."""
-        teto = TAREFAS_POR_SESSAO if sessao.get("imagens") == "separadas" else TAREFAS_EMBUTIDAS_POR_SESSAO
+        feita sob a trava. O detalhe ampliado de uma figura de página escaneada (a página já vai inteira) sai de uma
+        cota à parte: o complemento de um documento não tira a página de outro. Devolve o que reservou de cada cota,
+        para o documento que falhar depois devolver."""
+        separadas = sessao.get("imagens") == "separadas"
+        detalhes = {t["id"] for t in plano.estado.get("tarefas", []) if t.get("detalhe")}
+        tetos = {
+            "tarefas": TAREFAS_POR_SESSAO if separadas else TAREFAS_EMBUTIDAS_POR_SESSAO,
+            "detalhes": DETALHES_POR_SESSAO if separadas else DETALHES_EMBUTIDOS_POR_SESSAO,
+        }
+        grupos = {
+            cota: ([t for t in plano.tarefas if (t.id in detalhes) == (cota == "detalhes")], teto)
+            for cota, teto in tetos.items()
+        }
+        reservadas, ficam, pendentes = {}, set(), []
         with self.trava:
-            cabem = max(0, min(len(plano.tarefas), teto - sessao.get("tarefas", 0)))
-            sessao["tarefas"] = sessao.get("tarefas", 0) + cabem
-        if cabem < len(plano.tarefas):
-            cortadas = [{"id": t.id, "modo": t.tipo, "pagina": t.pagina - 1 if t.pagina else None, "itens": t.itens}
-                        for t in plano.tarefas[cabem:]]  # fmt: skip
-            plano.pendentes += pendencias_do_teto(
-                cortadas, plano.estado, f"teto de {teto} tarefa{'' if teto == 1 else 's'} da sessão"
-            )
-            for t in plano.tarefas[cabem:] if pasta_imagens else ():
-                Path(pasta_imagens, f"{t.id}.png").unlink(missing_ok=True)
-            plano.tarefas = plano.tarefas[:cabem]
-            plano.estado["tarefas"] = plano.estado.get("tarefas", [])[:cabem]
-        return cabem
+            for cota, (tarefas, teto) in grupos.items():
+                cabem = max(0, min(len(tarefas), teto - sessao.get(cota, 0)))
+                sessao[cota] = sessao.get(cota, 0) + cabem
+                reservadas[cota] = cabem
+                ficam.update(t.id for t in tarefas[:cabem])
+        for cota, (tarefas, teto) in grupos.items():
+            if cortadas := [{"id": t.id, "modo": t.tipo, "pagina": t.pagina - 1 if t.pagina else None, "itens": t.itens,
+                             "detalhe": cota == "detalhes"} for t in tarefas[reservadas[cota]:]]:  # fmt: skip
+                nome = "tarefa" if cota == "tarefas" else "detalhe"
+                pendentes += pendencias_do_teto(
+                    cortadas, plano.estado, f"teto de {teto} {nome}{'' if teto == 1 else 's'} da sessão"
+                )
+        if pendentes:
+            plano.pendentes += pendentes
+            for t in plano.tarefas if pasta_imagens else ():
+                if t.id not in ficam:
+                    Path(pasta_imagens, f"{t.id}.png").unlink(missing_ok=True)
+            plano.tarefas = [t for t in plano.tarefas if t.id in ficam]
+            plano.estado["tarefas"] = [t for t in plano.estado.get("tarefas", []) if t["id"] in ficam]
+        return reservadas
 
     def _fechar_se_terminou(self, sessao):
         """Chamar com a trava."""
