@@ -204,7 +204,7 @@ def planejar_html(path, pasta) -> dict:
         plano["ilegiveis"].append(f"html: aninhado além de {PROFUNDIDADE_MAX} níveis; o resto ficou de fora")
     plano["propriedades"] = _propriedades(raiz)
     herdado = {}
-    ocultos = _tirar_oculto(raiz, herdado, _folha(raiz, plano["ilegiveis"]))
+    ocultos = _tirar_oculto(raiz, herdado, _folha(raiz, plano["ilegiveis"]), plano["ilegiveis"])
     prefixo = _prefixo_livre(texto)
     ancoras = _ancoras_do_documento(raiz, prefixo)
     # o desenho sai da árvore já limpa: só mostra texto que ficou no corpo; SVG que herda o invisível não é desenhado
@@ -419,11 +419,17 @@ _COMPARA = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b
             "=": lambda a, b: a == b}  # fmt: skip
 
 
+# o número de uma consulta de mídia, sem dois jeitos de casar os mesmos algarismos (o "\d*\.?\d+" volta atrás de
+# forma quadrática num número longo que não fecha), e o tamanho do valor: "1280px" tem 6 caracteres
+_NUMERO_CSS = r"(-?(?:\d+(?:\.\d+)?|\.\d+))"
+VALOR_MIDIA_MAX = 32
+
+
 def _comprimento(valor):
     """Valor em px de um comprimento da consulta de mídia (px, em, rem; em e rem com a fonte padrão), ou None."""
     if valor in _TELA_NOMINAL:
         return _TELA_NOMINAL[valor]
-    m = re.fullmatch(r"(-?\d*\.?\d+)(px|em|rem)?", valor)
+    m = re.fullmatch(_NUMERO_CSS + r"(px|em|rem)?", valor) if len(valor) <= VALOR_MIDIA_MAX else None
     if not m or (m[2] is None and float(m[1])):
         return None
     return float(m[1]) * (16 if m[2] in ("em", "rem") else 1)
@@ -431,7 +437,7 @@ def _comprimento(valor):
 
 def _densidade(valor, sem_unidade):
     """Pixels por px de uma resolução (dppx, x, dpi, dpcm; número sem unidade na razão de pixels), ou None."""
-    m = re.fullmatch(r"(\d*\.?\d+)(dppx|x|dpi|dpcm)?", valor)
+    m = re.fullmatch(_NUMERO_CSS + r"(dppx|x|dpi|dpcm)?", valor) if len(valor) <= VALOR_MIDIA_MAX else None
     if not m or (m[2] is None and not sem_unidade):
         return None
     return float(m[1]) / {"dpi": 96, "dpcm": 96 / 2.54}.get(m[2], 1)
@@ -537,13 +543,18 @@ def _folha(raiz, ilegiveis) -> dict:
             ordem += 1
 
     for estilo in raiz.iter("style"):
-        if next(estilo.iterancestors("svg"), None) is not None:
-            continue  # o CSS do SVG é do desenho
+        if next(estilo.iterancestors("svg", "noscript", "template"), None) is not None:
+            continue  # o CSS do SVG é do desenho; o do <noscript> e do <template> a página aberta não aplica
         if not (vale := _midia_vale(estilo.get("media") or "")):
             if vale is None:
                 avisar(f'html: <style media="{(estilo.get("media") or "")[:60]}"> não avaliado')
             continue
-        percorrer(tinycss2.parse_stylesheet(estilo.text or "", skip_comments=True, skip_whitespace=True))
+        antes = len(regras)
+        try:
+            percorrer(tinycss2.parse_stylesheet(estilo.text or "", skip_comments=True, skip_whitespace=True))
+        except ValueError:  # número com mais algarismos do que o Python converte: a folha fica de fora, inteira
+            del regras[antes:]
+            avisar("html: folha <style> com número que o leitor de CSS recusa: não conferida")
     ilegiveis.extend(avisos)
     if len(regras) > FOLHA_REGRAS_MAX:
         ilegiveis.append(f"html: folha de estilo com mais de {FOLHA_REGRAS_MAX} regras que escondem: não conferida")
@@ -664,10 +675,30 @@ def _folha(raiz, ilegiveis) -> dict:
     except _FolhaCara:
         ilegiveis.append("html: folha de estilo com seletores caros demais para esta página: não conferida")
         return {}
+    # a aba inativa e a sanfona fechada que a folha esconde e um controle da página abre (o link "#id", o alvo do
+    # botão): a pessoa chega a ver, como o <details> fechado, então o display e a visibility da folha não as tiram
+    alcancaveis = _abertos_por_controle(raiz)
+    for chave, (el, declaracoes) in list(saida.items()):
+        if el.get("id") in alcancaveis:
+            saida[chave] = (el, [d for d in declaracoes if d[3] not in ("display", "visibility")])
     return saida
 
 
-def _tirar_oculto(raiz, svgs=None, folha=None) -> list:
+def _abertos_por_controle(raiz) -> set:
+    """Os ids que um controle da página mostra: o destino de um link "#id", o aria-controls e o alvo "#id" do botão
+    de aba ou sanfona (data-bs-target, data-target)."""
+    ids = set()
+    for el in raiz.iter():
+        if not isinstance(el.tag, str):
+            continue
+        for atributo in ("href", "data-bs-target", "data-target"):
+            if (valor := (el.get(atributo) or "").strip()).startswith("#") and len(valor) > 1:
+                ids.add(valor[1:])
+        ids.update((el.get("aria-controls") or "").split())
+    return ids
+
+
+def _tirar_oculto(raiz, svgs=None, folha=None, ilegiveis=None) -> list:
     """Tira o que não aparece (scripts, estilos, <noscript>, partes do SVG que não são desenhadas) e o texto
     escondido, antes de olhar as imagens: imagem dentro de bloco oculto não é paga nem lida. Percurso com pilha, sem
     recursão, levando o estado herdado (tamanho da fonte em px, invisível): o texto de um nó escondido sai mesmo que
@@ -693,7 +724,12 @@ def _tirar_oculto(raiz, svgs=None, folha=None) -> list:
                 _esvaziar(el)
             continue
         alvo, da_folha = (folha or {}).get(id(el), (None, ()))
-        efetivas = _efetivas(el, em_svg, px, raiz_px, da_folha if alvo is el else ())
+        try:
+            efetivas = _efetivas(el, em_svg, px, raiz_px, da_folha if alvo is el else ())
+        except ValueError:  # número com mais algarismos do que o Python converte: o style da tag não é conferido
+            efetivas, aviso = {}, "html: style com número que o leitor de CSS recusa: não conferido"
+            if ilegiveis is not None and aviso not in ilegiveis:
+                ilegiveis.append(aviso)
         tecnica = None
         if el.get("hidden") is not None and not em_svg and efetivas.get("display") != "outro":
             tecnica = "atributo hidden"  # display do autor vence o hidden; revert volta a ele; no SVG não vale
@@ -923,7 +959,7 @@ def planejar_svg(path, pasta) -> dict:
         _esvaziar(f)
     plano["propriedades"] = props
     herdado = {}
-    ocultos = _tirar_oculto(raiz, herdado)
+    ocultos = _tirar_oculto(raiz, herdado, ilegiveis=plano["ilegiveis"])
     # desenhado da árvore já limpa: só mostra texto que ficou no corpo
     desenho = (
         desenhar_lote([(de_html(copia), f"{pasta}/ia/svg01.png")])[0] if herdado.get(copia) is False else "escondido"

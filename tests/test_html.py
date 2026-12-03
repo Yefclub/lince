@@ -663,3 +663,68 @@ def test_folha_cara_demais_para_a_pagina_fica_registrada_sem_prender_a_leitura(t
 
     assert "Texto da página." in r.markdown
     assert any("seletores caros demais" in i for i in r.metadados["partes_ilegiveis"])
+
+
+@pytest.mark.parametrize("onde", ["(min-width: {n}x)", "(min-resolution: {n}x)", "(width >= {n}x)"])
+def test_numero_longo_na_condicao_de_midia_nao_prende_a_leitura(tmp_path, onde):
+    """30 mil algarismos que não fecham o número: o casamento não volta atrás para cada um deles (eram 17 s)."""
+    condicao = onde.format(n="1" * 30_000 + "e1")
+    inicio = time.perf_counter()
+
+    r = _ler_html(
+        tmp_path, '<p class="a">Texto da página.</p>', f"<style>@media {condicao}{{.a{{display:none}}}}</style>"
+    )
+
+    assert time.perf_counter() - inicio < 2
+    assert "Texto da página." in r.markdown
+    assert any("não avaliadas" in i for i in r.metadados["partes_ilegiveis"])
+
+
+@pytest.mark.parametrize("onde", ["folha", "style"])
+def test_numero_que_o_leitor_de_css_recusa_nao_derruba_o_documento(tmp_path, onde):
+    """Acima de 4.300 algarismos o Python não converte o número e o tokenizador do CSS falha: o estilo fica registrado
+    como não conferido, e o resto da página é lido."""
+    numero = "1" * 5000
+    if onde == "folha":
+        r = _ler_html(tmp_path, '<p class="a">Texto importante.</p>', f"<style>.a{{width:{numero}px}}</style>")
+    else:
+        r = _ler_html(tmp_path, f'<p style="width:{numero}px">Texto importante.</p>')
+
+    assert "Texto importante." in r.markdown
+    assert any("leitor de CSS recusa" in i for i in r.metadados["partes_ilegiveis"])
+
+
+@pytest.mark.parametrize("envoltorio", ["noscript", "template"])
+def test_estilo_que_a_pagina_aberta_nao_aplica_nao_esconde(tmp_path, envoltorio):
+    """O <style> do <noscript> só vale sem script (e a página é lida como aberta com ele); o do <template>, nunca."""
+    r = _ler_html(
+        tmp_path,
+        f"<{envoltorio}><style>.js{{display:none}}</style></{envoltorio}><p>Antes.</p>"
+        '<div class="js">Conteúdo principal da página.</div>',
+    )
+
+    assert "Conteúdo principal da página." in r.markdown
+    assert "texto_oculto_removido" not in r.metadados
+
+
+def test_aba_inativa_e_sanfona_fechada_que_um_controle_abre_ficam_no_corpo(tmp_path):
+    """A folha do framework esconde a aba inativa e a resposta fechada da FAQ, mas um controle da página as abre: a
+    pessoa chega a ver, como o <details> fechado. O que nenhum controle abre continua escondido."""
+    folha = (
+        "<style>.tab-content>.tab-pane{display:none} .tab-content>.active{display:block}"
+        " .collapse:not(.show){display:none} .sumido{display:none}</style>"
+    )
+    corpo = (
+        '<a href="#basico" data-bs-toggle="tab">Básico</a><a href="#completo" data-bs-toggle="tab">Completo</a>'
+        '<div class="tab-content"><div class="tab-pane active" id="basico">Plano básico: R$ 20.</div>'
+        '<div class="tab-pane" id="completo">Plano completo: R$ 50.</div></div>'
+        '<button data-bs-target="#faq1" aria-expanded="false">Como cancelar?</button>'
+        '<div class="collapse" id="faq1">Envie um e-mail ao suporte em até 7 dias.</div>'
+        '<div class="sumido" id="ninguem-abre">ESCONDIDO</div>'
+    )
+
+    r = _ler_html(tmp_path, corpo, folha)
+
+    assert "Plano completo: R$ 50." in r.markdown
+    assert "Envie um e-mail ao suporte em até 7 dias." in r.markdown
+    assert "ESCONDIDO" not in r.markdown

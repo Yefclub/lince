@@ -8,8 +8,10 @@ Correções da auditoria em documentos reais (issues 150 e 151).
 - **HTML: texto escondido pela folha de estilo.** As regras do `<style>` da página (classe, id, tag, descendente,
   `!important`) entram na cascata junto com o `style` do elemento: o texto que elas escondem (`display: none`,
   `visibility: hidden`, fonte zero, cor igual à do fundo) sai do corpo e vai para `texto_oculto_removido`, como o
-  escondido pelo `style`. O `@media` vale como numa tela de 1280 × 800 (largura, altura, proporção, orientação,
-  `print` fora); `@supports` e `@layer` entram. Seletor ou condição que o Lince não sabe avaliar fica registrado em
+  escondido pelo `style`. O `@media` vale como numa tela de 1280 × 800 (largura, altura, densidade de pixels,
+  orientação, `print` fora); `@supports` e `@layer` entram. A folha do `<noscript>` e do `<template>` não vale, e a
+  aba inativa ou a sanfona fechada que um controle da página abre (link `#id`, `aria-controls`, `data-bs-target`)
+  fica no corpo, como o `<details>` fechado. Seletor ou condição que o Lince não sabe avaliar fica registrado em
   `partes_ilegiveis`, assim como a folha cujos seletores custariam demais nesta página (um teto de trabalho evita que
   uma folha hostil prenda a leitura); folha de estilo externa (`<link>`, `@import`) não é baixada.
 - **EPUB sem "Unknown Title" e com os títulos.** O título de enchimento que o LibreOffice grava sai, e os títulos
