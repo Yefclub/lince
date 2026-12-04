@@ -1311,7 +1311,7 @@ def _estatistica_na_prosa(bloco):
     if len(re.findall(r"(?<!\w)[a-zà-ÿ]{3,}(?!\w)", texto)) < PROSA_PALAVRAS_MIN or re.search(r"[÷Σ∑√∫∞^]", texto):
         return False
     return all(
-        re.match(r"\s*[-−–]?\s*\.?\d[\d.,]*(?![\w(/])", texto[m.end() :]) for m in re.finditer(r"[=×±≤≥≈]", texto)
+        re.match(r"\s*[-−–]?\s*\.?\d[\d.,]*+(?![\w(/])", texto[m.end() :]) for m in re.finditer(r"[=×±≤≥≈]", texto)
     )
 
 

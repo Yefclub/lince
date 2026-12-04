@@ -289,6 +289,7 @@ POLINOMIO = (
         (APA, False),  # o número sem o zero, como no padrão da APA
         (EQUACAO, True),  # o sinal seguido de letra
         (POLINOMIO, True),  # o número seguido de letra é coeficiente
+        (POLINOMIO.replace("2x", "0.5x"), True),  # também o decimal: a vírgula ou o ponto dele não fecha o número
     ],
 )
 def test_estatistica_no_paragrafo_nao_vira_formula_e_a_equacao_continua(tmp_path, monkeypatch, bloco, formula):
