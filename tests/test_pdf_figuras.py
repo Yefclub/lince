@@ -270,34 +270,76 @@ def test_divisao_em_paineis_custa_linear_em_objetos_e_largura():
     assert [round(a) for a, _ in paineis] == [0, 7200]
 
 
+def _fundo_com_titulo(c, x0, y0):
+    c.setFillColorRGB(0.95, 0.95, 0.95)
+    c.rect(x0, y0, 522 - x0, 539 - y0, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(x0 + 2, 530, "Figure 2. Prevalência por grupo: 2021-2023")
+    c.setFillColorRGB(0.1, 0.2, 0.4)
+    for k, largura in enumerate((300, 310, 220, 290)):
+        c.rect(130, 260 + k * 60, largura, 30, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+
+
 def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinha(tmp_path):
     """Os boletins do CDC: o título, o gráfico e as notas sobre um fundo preenchido (sem traço), com a prosa logo
-    acima e abaixo. A caixa da linha do título passa do topo do fundo; o recorte fica no fundo, sem a prosa."""
+    acima e abaixo. A caixa da linha do título passa do topo do fundo; o recorte fica no fundo, sem o fim curto do
+    parágrafo de cima, o cabeçalho corrido (rótulos curtos em fileira) nem o título da seção de baixo."""
     caminho = tmp_path / "fundo-preenchido.pdf"
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _linhas(
-        c, 90, 586, ["Prosa da seção que termina logo acima do gráfico, com mais palavras."] * 3, tamanho=10, passo=14
+        c, 90, 586, ["Prosa da seção que termina logo acima do gráfico, com mais palavras."] * 2, tamanho=10, passo=14
     )
-    c.setFillColorRGB(0.95, 0.95, 0.95)
-    c.rect(88, 184, 434, 355, fill=1, stroke=0)
-    c.setFillColorRGB(0, 0, 0)
+    _linhas(c, 90, 562, ["fim do parágrafo."], tamanho=10)
+    for x, texto in ((170, "NCHS Data Brief"), (290, "No. 508"), (350, "Setembro de 2024")):
+        _linhas(c, x, 548, [texto], tamanho=8)
+    _fundo_com_titulo(c, 88, 184)
+    _linhas(c, 90, 195, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
     c.setFont("Helvetica-Bold", 11)
-    c.drawString(90, 530, "Figure 2. Prevalência por grupo: 2021-2023")
-    c.setFillColorRGB(0.1, 0.2, 0.4)
-    for k, largura in enumerate((300, 310, 220, 290)):
-        c.rect(110, 260 + k * 60, largura, 30, fill=1, stroke=0)
-    c.setFillColorRGB(0, 0, 0)
-    _linhas(
-        c,
-        90,
-        195,
-        ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional de saúde."],
-        tamanho=6,
-        passo=7,
-    )
-    _linhas(c, 90, 166, ["Prosa da seção seguinte, que começa logo abaixo do gráfico."] * 2, tamanho=10, passo=14)
+    c.drawString(90, 160, "Summary")
+    _linhas(c, 90, 140, ["Prosa da seção seguinte, que começa logo abaixo do gráfico."] * 2, tamanho=10, passo=14)
     c.save()
 
     (caixa,) = _desenhos(caminho)
     assert _cobre(caixa, 100, 533) and _cobre(caixa, 100, 189)
-    assert caixa[3] < 556 and caixa[1] > 170
+    assert caixa[3] < 546 and caixa[1] > 170
+
+
+def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do_fundo(tmp_path):
+    """O fundo atrás do título e das barras, com a escala à esquerda, as categorias e as notas embaixo, fora dele:
+    o recorte continua levando os rótulos do gráfico."""
+    caminho = tmp_path / "rotulos-fora-do-fundo.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    _fundo_com_titulo(c, 108, 220)
+    for k, valor in enumerate(("0", "50", "100", "150")):
+        _linhas(c, 88, 262 + k * 60, [valor], tamanho=7)
+    for k, grupo in enumerate(("Grupo A", "Grupo B", "Grupo C", "Grupo D")):
+        _linhas(c, 140 + k * 90, 208, [grupo], tamanho=7)
+    _linhas(c, 110, 194, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 90, 263) and _cobre(caixa, 145, 209) and _cobre(caixa, 112, 188)
+
+
+def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(tmp_path):
+    caminho = tmp_path / "legenda-transborda.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    c.setFillColorRGB(0.95, 0.95, 0.95)
+    c.rect(88, 306, 434, 233, fill=1, stroke=0)
+    c.setFillColorRGB(0.1, 0.2, 0.4)
+    for k, largura in enumerate((300, 220, 290)):
+        c.rect(130, 380 + k * 50, largura, 30, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+    legenda = [
+        "Figure 3. Taxa por região, com estimativas",
+        "ajustadas por idade e intervalos de confiança",
+        "e a fonte.",
+    ]
+    _linhas(c, 92, 312, legenda, tamanho=9, passo=11)
+    _linhas(c, 90, 250, ["Prosa da seção seguinte, que começa abaixo da legenda da figura."] * 2, tamanho=10, passo=14)
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 95, 291) and caixa[1] > 262

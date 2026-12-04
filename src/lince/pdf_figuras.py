@@ -146,12 +146,57 @@ def _dentro(g, linha):
     return g[0] - 1 <= linha[0] <= linha[2] <= g[2] + 1 and g[1] - 1 <= linha[1] and (linha[1] + linha[3]) / 2 <= g[3]
 
 
-def _expandir(g, moldura, textos, linhas, grupos):
-    if any(_IDENTIFICADOR.match(texto) and _dentro(g, caixa) for caixa, texto in linhas):
-        # A figura que já contém sua identificação (a moldura, ou o fundo preenchido atrás do título, do gráfico e das
-        # notas, como nos boletins do CDC) já tem seus limites: não toma o título do próximo quadro como legenda nem a
-        # prosa logo acima ou abaixo como rótulo.
+def _no_fundo(g, identificacoes, textos, linhas, grupos):
+    """O fundo preenchido que contém a identificação da figura (o título, o gráfico e as notas, como nos boletins do
+    CDC) é o limite dela, como a moldura: a prosa logo acima ou abaixo não é rótulo. Fora dele só entram a legenda que
+    começa nele e continua abaixo, as notas logo abaixo e os rótulos em série (a escala ao lado, as categorias
+    embaixo: dois ou mais na mesma linha ou na mesma coluna), nunca acima de um título que está no topo. A linha curta
+    solta (o fim de um parágrafo, o título da seção seguinte) fica fora."""
+    esq, dir_ = _limites_laterais(g, grupos)
+    titulo_no_topo = any((i[1] + i[3]) / 2 > (g[1] + g[3]) / 2 for i in identificacoes)
+    caixa = g
+    for identificacao in identificacoes:
+        caixa = _uniao(caixa, _ate_fim_do_bloco(identificacao, linhas, g[2] + 12))
+    fora = [
+        x
+        for x, texto in textos
+        if len(texto) <= 24
+        and not _contem(g, x, 1)
+        and max(esq, g[0] - 40) <= x[0] <= x[2] <= min(dir_, g[2] + 40)
+        and g[1] - 30 <= x[1] <= x[3] <= (g[3] if titulo_no_topo else g[3] + 30)
+    ]
+    for x in fora:
+        ao_lado = x[2] <= g[0] + 2 or x[0] >= g[2] - 2
+        if any(
+            y is not x
+            and (
+                abs(y[1] - x[1]) < 2
+                or (ao_lado and min(x[2], y[2]) > max(x[0], y[0]) and (y[2] <= g[0] + 2) == (x[2] <= g[0] + 2))
+            )
+            for y in fora
+        ):
+            caixa = _uniao(caixa, x)
+    notas = [
+        n
+        for n, texto in linhas
+        if 0 <= caixa[1] - n[3] <= 40
+        and esq <= n[0] <= n[2] <= dir_
+        and (_NOTA.match(texto) or _MARCA_DE_NOTA.match(texto))
+    ]
+    if notas:
+        caixa = _uniao(caixa, _ate_fim_do_bloco(max(notas, key=lambda n: n[3]), linhas, dir_))
+    return caixa
+
+
+def _expandir(g, moldura, textos, linhas, grupos, fechado=False):
+    """`fechado`: um caminho só cobre o desenho inteiro (o fundo preenchido atrás do gráfico)."""
+    if moldura and any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas):
+        # Uma moldura que já contém sua identificação não toma o título do próximo quadro como legenda.
         return g, 1
+    identificacoes = [caixa for caixa, texto in linhas if _IDENTIFICADOR.match(texto) and _dentro(g, caixa)]
+    if fechado and identificacoes:
+        # a marcação de figura identificada fica como antes: a parte vizinha sem título (o painel b) ainda se reúne
+        return _no_fundo(g, identificacoes, textos, linhas, grupos), 0
     # Legendas abaixo podem ter a largura e várias linhas da coluna, como em artigos.
     abaixo = [
         caixa
@@ -438,7 +483,7 @@ def agrupar_figuras(objs, W, H, itens, papeis, tique, fundo=None, grades=()):
     grupos = _com_eixos(
         grupos, [f for f in finos if not any(_contem(m, f, 1) for m in molduras)], tique, 0.03 * area_pagina
     )
-    candidatos = [(g, True, False) for g in molduras]
+    candidatos = [(g, True, False, False) for g in molduras]
     centros = [((x[0] + x[2]) / 2, (x[1] + x[3]) / 2, x[3] - x[1]) for x, _ in textos]
     for g, partes in grupos:
         area = _area(g)
@@ -453,18 +498,19 @@ def agrupar_figuras(objs, W, H, itens, papeis, tique, fundo=None, grades=()):
             )
         ):
             continue  # faixas de cabeçalho, cada uma da altura do texto que está nela: fundo de layout, não figura
+        fechado = any(all(abs(p[k] - g[k]) <= 1 for k in range(4)) for p in partes)
         if area >= 0.03 * area_pagina:
-            candidatos.append((g, False, False))
+            candidatos.append((g, False, False, fechado))
         elif area >= 0.012 * area_pagina and sum(_area(p) >= 0.45 * area for p in partes) >= 3:
-            candidatos.append((g, False, True))
+            candidatos.append((g, False, True, fechado))
     if not candidatos:
         return []
     linhas = _linhas(textos)
-    geometrias = [g for g, _, _ in candidatos]
+    geometrias = [g for g, _, _, _ in candidatos]
     resultado = []
-    for g, moldura, compacto in candidatos:
+    for g, moldura, compacto, fechado in candidatos:
         tique()
-        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias)
+        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias, fechado)
         if not moldura and not rotulos and _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
             continue
         if not compacto or rotulos >= 3:
