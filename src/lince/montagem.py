@@ -10,6 +10,7 @@ from collections import Counter
 from xml.etree import ElementTree as ET  # noqa: F401
 
 from .agrupamento import por_tarefa
+from .blocos import normalizar
 from .cobertura_scan import parece_parcial
 from .seguranca import alertas_injecao
 from .texto import NUM_PAGINA, grupos_de_frases, sem_repeticao
@@ -141,6 +142,27 @@ def _textos(plano, chave, resposta) -> dict[str, str]:
     """O texto que a montagem escreve para cada tarefa da resposta `chave`: o item do lote tirado do JSON e a trava de
     repetição. A mesma função para montar e para medir antes (tamanho_da_saida): a estimativa mede o texto real."""
     return {tid: sem_repeticao(t).strip() for tid, t in por_tarefa(plano, chave, resposta).items()}
+
+
+# palavras de um bloco da leitura achado no texto nativo da página para ser repetição: o parágrafo, não o título
+# desenhado que também aparece numa frase ("James Webb Space Telescope", na capa do Webb)
+REPETIDO_PALAVRAS_MIN = 8
+
+
+def _sem_o_nativo(visual, nativo):
+    """A leitura de uma foto com o texto nativo por cima, que fica no documento, sem os parágrafos que só repetem esse
+    texto. A leitura que só o repetiria fica como veio: tirar tudo a faria parecer não lida."""
+
+    def simples(texto):  # só letras e algarismos: a marcação, as aspas, o apóstrofo e o travessão mudam na leitura
+        return normalizar(re.sub(r"</?\w+>", " ", texto))
+
+    pagina = simples(nativo)
+    blocos = [
+        b
+        for b in visual.split("\n\n")
+        if not (len(re.findall(r"\w+", b)) >= REPETIDO_PALAVRAS_MIN and simples(b) in pagina)
+    ]
+    return "\n\n".join(blocos) if any(b.strip() for b in blocos) else visual
 
 
 def _pendente(rotulo, alt):
@@ -358,6 +380,15 @@ def montar(pasta, respostas, pendentes=None, posicoes=None):
     cabeçalho ou rodapé corrido que saíram de cada página ({índice da página: [linhas]})."""
     plano = json.load(open(f"{pasta}/plano.json", encoding="utf-8"))
     R = _lidas(plano, respostas, lambda chave: _textos(plano, chave, respostas[chave]))
+    fica = {t["id"] for t in plano.get("tarefas_originais", []) if t.get("texto_fica")}
+    nativo_de = {}  # a página da tarefa: a primeira em que ela aparece
+    for p in plano.get("paginas", []) if fica else ():
+        for r in p.get("regioes", []):
+            if r["tarefa"] in fica:
+                nativo_de.setdefault(r["tarefa"], p.get("md", ""))
+    for tid, nativo in nativo_de.items():
+        if R.get(tid):
+            R[tid] = _sem_o_nativo(R[tid], nativo)
     iguais = plano.get("iguais", {})  # a mesma imagem em outro lugar: a mesma leitura
     marca = os.urandom(8).hex()  # a âncora provisória que o documento não tem como imitar
 

@@ -279,25 +279,26 @@ def test_folha_agrupada_mostra_todos_os_recortes_inteiros(tmp_path):
     assert sum(len(v) for v in lotes.values()) == 9
 
 
-def test_detalhe_e_paineis_lado_a_lado_ficam_fora_da_folha_agrupada(tmp_path):
-    """A folha numerada leva só a instrução dela: o detalhe ampliado e os painéis lado a lado, que têm instrução
-    própria, vão sozinhos, mesmo pequenos."""
+def test_detalhe_paineis_e_foto_sob_o_texto_ficam_fora_da_folha_agrupada(tmp_path):
+    """A folha numerada leva só a instrução dela: o detalhe ampliado, os painéis lado a lado e a foto sob o texto
+    nativo, que têm instrução própria, vão sozinhos, mesmo pequenos."""
     from PIL import Image
 
     from lince.agrupamento import agrupar
 
     (tmp_path / "ia").mkdir()
     tarefas = []
-    for k in range(5):
+    for k in range(6):
         Image.new("RGB", (480, 50), "white").save(tmp_path / "ia" / f"t{k}.png")
         tarefas.append({"id": f"t{k}", "modo": "imagem", "ancora": ""})
     tarefas[3]["detalhe"] = True
     tarefas[4]["vista_inteira"] = True
+    tarefas[5]["texto_fica"] = True
 
     novas, lotes = agrupar(tarefas, str(tmp_path))
 
     assert sorted(tid for v in lotes.values() for _, tid in v) == ["t0", "t1", "t2"]
-    assert {"t3", "t4"} <= {t["id"] for t in novas}
+    assert {"t3", "t4", "t5"} <= {t["id"] for t in novas}
 
 
 def test_esforco_maximo_mantem_as_leituras_da_folha_agrupada(tmp_path):

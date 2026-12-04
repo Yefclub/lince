@@ -2,6 +2,9 @@
 tabela com células fundidas, bloco de fórmula misturado com a coluna vizinha): o PDF é gerado e o Markdown do extrator
 é o que ele entregou no documento real (issue 150)."""
 
+import re
+
+import pytest
 from reportlab.pdfgen import canvas
 
 import lince
@@ -257,3 +260,157 @@ def test_tabela_sem_grade_ao_lado_de_um_grafico_nao_leva_o_grafico_no_recorte(tm
 
     assert t.tipo == "tabela" and t.caixa[0] <= 57 and t.caixa[2] >= 255  # da primeira à última coluna
     assert t.caixa[2] < 380  # sem o gráfico
+
+
+ESTATISTICA = (
+    "As condições turbulentas mostraram velocidade máxima maior (*F<sub>1,107</sub>* = 401.9, *p <* 0.001) e "
+    "vorticidade máxima maior (*F<sub>1,107</sub>* = 167.8, *p <* 0.001) que as laminares no mesmo ensaio."
+)
+EQUACAO = (
+    "A energia de cada amostra do ensaio segue a relação E = m × c<sup>2</sup> + k × (a − b), com a massa "
+    "medida antes de cada rodada."
+)
+
+
+APA = (
+    "Os grupos diferiram no tempo de reação médio medido em cada sessão do experimento (*t*(48) = 2.31, *p* = .025, "
+    "*r* = .32, *d* = .65) e também na precisão."
+)
+POLINOMIO = (
+    "A curva ajustada aos pontos medidos em cada rodada do ensaio segue a relação y = 2x<sup>2</sup> + 3x − 1 para "
+    "todos os casos."
+)
+
+
+@pytest.mark.parametrize(
+    ("bloco", "formula"),
+    [
+        (ESTATISTICA, False),
+        (APA, False),  # o número sem o zero, como no padrão da APA
+        (EQUACAO, True),  # o sinal seguido de letra
+        (POLINOMIO, True),  # o número seguido de letra é coeficiente
+    ],
+)
+def test_estatistica_no_paragrafo_nao_vira_formula_e_a_equacao_continua(tmp_path, monkeypatch, bloco, formula):
+    """No artigo da PLOS, o parágrafo que relata "F1,107 = 401.9, p < 0.001" tinha densidade de símbolos de fórmula e
+    virava um recorte de fórmula sobre a figura, ou a pendência de fórmula não localizada. A igualdade seguida de
+    número no meio da prosa é estatística e fica no parágrafo; a seguida de letra, ou de um número que uma letra
+    continua, é equação e continua indo para a leitura visual."""
+    p = tmp_path / "artigo.pdf"
+    c = canvas.Canvas(str(p), pagesize=(595, 842))
+    c.setFont("Helvetica", 9)
+    texto = re.sub(r"</?su[bp]>|\*", "", bloco)
+    for k in range(0, len(texto), 95):
+        c.drawString(60, 700 - 12 * (k // 95), texto[k : k + 95])
+    c.save()
+    _extracao(monkeypatch, lambda i: bloco)
+
+    plano = lince.Leitor().preparar(p)
+    pendentes = lince.Leitor().concluir(plano, {}).cobertura.pendentes
+
+    assert bool([t.tipo for t in plano.tarefas] + [x for x in pendentes if "fórmula" in x]) == formula
+
+
+def _paragrafo(caminho, recuo=0, vao=0, fim=","):
+    """Um parágrafo de seis linhas cuja quarta começa na linha abaixo da que tem o subscrito; `recuo` e `vao` (pontos)
+    deslocam a quarta linha para a direita e para baixo, e as que vêm depois com ela; `fim` fecha a terceira."""
+    c = canvas.Canvas(str(caminho), pagesize=(595, 842))
+    c.setFont("Helvetica", 10)
+    linhas = [
+        "As condições turbulentas mostraram velocidade máxima maior que a das",
+        "condições laminares em todas as velocidades testadas no túnel de",
+        f"natação, com vorticidade também maior (F1,107 = 167.8, p < 0.001{fim}",
+        "Fig 2D), e a intensidade do cisalhamento seguiu o mesmo padrão em",
+        "cada uma das rodadas, sem diferença entre os cardumes testados",
+        "nas duas condições do escoamento medido",
+    ]
+    for k, linha in enumerate(linhas):
+        c.drawString(60 + (recuo if k >= 3 else 0), 700 - 12 * k - (vao if k >= 3 else 0), linha)
+    c.save()
+    return " ".join(linhas[:3]), " ".join(linhas[3:])
+
+
+@pytest.mark.parametrize(
+    ("recuo", "vao", "fim", "juntou"),
+    [
+        (0, 0, ",", True),  # a linha logo abaixo, na mesma margem: o mesmo parágrafo
+        (15, 0, ",", False),  # recuada: parágrafo novo
+        (0, 12, ",", False),  # com o vão de uma linha: parágrafo novo
+        (0, 0, ").", False),  # a frase de cima termina: o extrator pode ter razão
+    ],
+)
+def test_paragrafo_partido_pelo_extrator_volta_a_ser_um(tmp_path, monkeypatch, recuo, vao, fim, juntou):
+    """No artigo da PLOS, o extrator partia o parágrafo na linha com subscrito ("… p < 0.001," / "Fig 2D), …"): o
+    subscrito deixa a linha mais alta, e o vão até a seguinte parece o de um parágrafo novo. Pelas posições das
+    linhas, os dois pedaços voltam a ser um parágrafo; recuo, vão ou frase terminada mantêm a separação."""
+    p = tmp_path / "artigo.pdf"
+    cima, baixo = _paragrafo(p, recuo, vao, fim)
+    _extracao(monkeypatch, lambda i: f"## Resultados\n\n{cima}\n\n{baixo}")
+
+    md = lince.ler(p).markdown
+
+    assert (f"{cima}\n{baixo}" in md) == juntou
+    assert cima in md and baixo in md
+
+
+def test_numeros_de_eixo_e_titulo_de_tabela_nao_viram_paragrafo(tmp_path, monkeypatch):
+    """Linhas vizinhas sem prosa (os números do eixo de um gráfico na PNAD, o título em negrito de uma tabela do EIA e
+    a linha do cabeçalho logo abaixo dele) não são um parágrafo partido: cada uma continua no seu bloco."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(595, 842))
+    c.setFont("Helvetica", 10)
+    for k, linha in enumerate(["4.000 8,0", "3.500 3.831 3.943 3.897", "Tabela 3e. Consumo Mundial de Combustíveis"]):
+        c.drawString(60, 700 - 12 * k, linha)
+    c.drawString(60, 664, "Administração de Informação de Energia | Perspectiva de Curto Prazo")
+    c.save()
+    blocos = [
+        "4.000 8,0",
+        "3.500 3.831 3.943 3.897",
+        "**Tabela 3e. Consumo Mundial de Combustíveis**",
+        "Administração de Informação de Energia | Perspectiva de Curto Prazo",
+    ]
+    _extracao(monkeypatch, lambda i: "\n\n".join(blocos))
+
+    md = lince.ler(p).markdown
+
+    assert all(f"\n\n{b}\n\n" in f"\n\n{md}\n\n" for b in blocos[:2])
+    assert f"{blocos[2]}\n\n{blocos[3]}" in md
+
+
+def test_paragrafo_partido_no_alto_da_pagina_com_a_ultima_linha_em_pedacos(tmp_path, monkeypatch):
+    """A última linha do pedaço de cima em dois pedaços (o vão depois do itálico separa os itens) nas primeiras linhas
+    da página: a margem do parágrafo é a do primeiro pedaço, e os dois blocos se juntam como mais abaixo."""
+    p = tmp_path / "artigo.pdf"
+    c = canvas.Canvas(str(p), pagesize=(595, 842))
+    c.setFont("Helvetica", 10)
+    a1, a2, a3 = "o cardume nadou mais rápido no escoamento turbulento que no laminar,", "com vorticidade", "maior"
+    b1 = "em cada rodada, e o cisalhamento seguiu o mesmo padrão nas duas condições"
+    c.drawString(60, 800, a1)
+    c.drawString(60, 788, a2)
+    c.drawString(60 + c.stringWidth(a2 + "    ", "Helvetica", 10), 788, a3)
+    c.drawString(60, 776, b1)
+    c.save()
+    _extracao(monkeypatch, lambda i: f"{a1} {a2} *{a3}*\n\n{b1}")
+
+    md = lince.ler(p).markdown
+
+    assert f"{a1} {a2} *{a3}*\n{b1}" in md
+
+
+def test_linha_em_letra_menor_logo_abaixo_nao_se_junta(tmp_path):
+    """A fonte de um gráfico em letra menor logo abaixo do título dele, sem vão e na mesma margem, não é a continuação
+    do título: o extrator a separou pela letra, e ela fica no seu bloco."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(595, 842))
+    c.setFont("Helvetica", 10)
+    c.drawString(60, 790, "A taxa de desocupação caiu em todas as regiões no trimestre encerrado em junho.")
+    c.drawString(60, 760, "Gráfico 2 – Taxa de desocupação por grupo de idade no segundo trimestre")
+    c.setFont("Helvetica", 8)
+    c.drawString(60, 750, "Fonte: IBGE, Diretoria de Pesquisas, Pesquisa Nacional por Amostra de Domicílios")
+    c.setFont("Helvetica", 10)
+    c.drawString(60, 720, "O nível da ocupação ficou estável em relação ao trimestre anterior.")
+    c.save()
+
+    md = lince.ler(p).markdown
+
+    assert "segundo trimestre\n\nFonte: IBGE" in md

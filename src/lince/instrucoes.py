@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 PROMPT_PADRAO = files("lince").joinpath("prompts/leitura.md").read_text(encoding="utf-8")
-VERSAO_PROMPT = "leitura-v11"
+VERSAO_PROMPT = "leitura-v12"
 
 MODOS = {
     "pagina": "Página inteira de documento: transcreva tudo, na ordem de leitura.",
@@ -58,6 +58,12 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
         )
     if t.get("titulo"):
         out += f"\n\n{TITULO.format('')}\n<<<\n{t['titulo']}\n>>>"
+    if t.get("texto_fica"):
+        out += (
+            "\n\nO texto nativo abaixo está por cima da imagem e já fica no documento, fora desta leitura: não o"
+            " transcreva de novo; ele serve só para a grafia de um nome ou número que a imagem também traga. Escreva"
+            " só o que a imagem tem além dele (título ou texto desenhado, rótulos, números) e descreva a imagem."
+        )
     if t.get("ancora"):
         out += "\n\nTEXTO NATIVO do mesmo trecho (use para grafia e números):\n<<<\n" + t["ancora"] + "\n>>>"
     if t.get("parte") and t["parte"] != "1/1":

@@ -26,7 +26,7 @@ import pypdfium2.raw as c  # noqa: F401
 from . import paralelo
 from ._prazo import LIMITE, prazo_restante
 from ._trava import PDFIUM
-from .blocos import linhas_com_posicao, teto_do_documento
+from .blocos import linhas_com_posicao, normalizar, teto_do_documento
 from .conferencia_visual import potencias
 from .limites import escala
 from .pdf_colunas import confundidas as colunas_confundidas
@@ -1169,6 +1169,86 @@ def _rotulo_vertical(md, itens, avisos=None):
     return f"{md}\n\n{' '.join(t for _, t in sorted(pedacos))}"
 
 
+LINHA_MAX = 400  # caracteres de uma linha do extrator procurados no fim do bloco: a linha mais larga de uma página
+# deitada em letra miúda tem uns 250
+CAUDA = 4 * LINHA_MAX  # o fim do bloco que se confere: as três linhas da margem, com a marcação do Markdown em volta
+# a linha de baixo na mesma letra do parágrafo de cima: a altura dela entre 90% da menor das linhas dele e 125% da maior
+# (o subscrito sobe a linha uns 17%); a fonte de um gráfico, a nota em letra menor logo abaixo da prosa não se juntam
+ALTURA_MENOR, ALTURA_MAIOR = 0.9, 1.25
+# título, citação, tabela, lista, figura, comentário da montagem: não é parágrafo para juntar
+_NAO_E_PARAGRAFO = re.compile(r"#|>|\||<!--|!\[|```|[-*+] |\d+[.)] ")
+
+
+def _paragrafos_partidos(md, linhas):
+    """Junta o parágrafo que o extrator partiu no meio: a linha com subscrito fica mais alta, e o vão até ela parece o
+    de um parágrafo novo ("… p < 0.001," / "Fig 2D), …"). Dois blocos de texto seguidos viram um quando o primeiro não
+    fecha a frase e a última linha dele e a primeira do outro são linhas vizinhas na página: uma logo abaixo da outra,
+    sem vão, na mesma letra, e a de baixo na margem do parágrafo de cima (sem o recuo de parágrafo novo). `linhas`: as
+    de `linhas_com_posicao`, na ordem do extrator."""
+    blocos = md.split("\n\n")
+    if len(blocos) < 2 or not linhas:
+        return md
+    por_texto = {}
+    for k, linha in enumerate(linhas):
+        por_texto.setdefault(linha[0], []).append(k)
+
+    def simples(bloco):  # o texto como o da linha do extrator: sem a marcação de sub e sobrescrito
+        return normalizar(re.sub(r"</?su[bp]>", "", bloco))
+
+    def fim(texto):  # a última linha do texto: a mais longa que o termina, se só uma tem esse texto
+        for n in range(min(len(texto), LINHA_MAX), 0, -1):
+            if achadas := por_texto.get(texto[-n:]):
+                return achadas[0] if len(achadas) == 1 else None
+        return None
+
+    def prosa(linha):  # tem palavra minúscula fora do negrito: não é rótulo de gráfico, número de eixo nem título
+        return re.search(r"(?<!\w)[a-zà-ÿ]{3,}(?!\w)", re.sub(r"\*\*.*?\*\*", "", linha))
+
+    # por bloco da saída: o texto e se ele pode continuar (o começo dele não é título, lista, tabela…); só o fim do
+    # bloco é conferido, para a cadeia de junções não reler o bloco que cresce
+    saida = [[blocos[0], not _NAO_E_PARAGRAFO.match(blocos[0].lstrip())]]
+    for bloco in blocos[1:]:
+        _tique()
+        anterior, pode = saida[-1]
+        cauda = anterior[-CAUDA:]
+        texto = simples(cauda)
+        k = fim(texto) if pode and texto and bloco.strip() else None
+        ultima = cauda.rstrip().rsplit("\n", 1)[-1].lstrip()
+        primeira = bloco.lstrip().split("\n", 1)[0]
+        if (
+            k is not None
+            and k + 1 < len(linhas)
+            and not _NAO_E_PARAGRAFO.match(ultima)
+            and not _NAO_E_PARAGRAFO.match(primeira)
+            and not primeira.startswith("**")  # o título em negrito, a legenda seguinte
+            and prosa(ultima)
+            and prosa(primeira)
+            and not re.search(r"[.!?:;][*_)\]\"”’]*\s*$", cauda)
+            and simples(bloco).startswith(linhas[k + 1][0])
+        ):
+            _, l, b, _, t = linhas[k]
+            _, l2, b2, _, t2 = linhas[k + 1]
+            # a margem e a altura da letra do parágrafo de cima: as das linhas que terminam o texto dele (a última
+            # pode ser um pedaço, depois do itálico)
+            margem, alturas = l, [t - b]
+            for linha in reversed(linhas[max(0, k - 2) : k + 1]):
+                if not linha[0] or not texto.endswith(linha[0]):
+                    break
+                texto = texto[: -len(linha[0])]
+                margem = min(margem, linha[1])
+                alturas.append(linha[4] - linha[2])
+            if (
+                t2 < t
+                and b - t2 <= 0.5 * min(t - b, t2 - b2)
+                and abs(l2 - margem) <= 2
+                and ALTURA_MENOR * min(alturas) <= t2 - b2 <= ALTURA_MAIOR * max(alturas)
+            ):
+                saida[-1][0] = f"{anterior}\n{bloco}"
+                continue
+        saida.append([bloco, not _NAO_E_PARAGRAFO.match(bloco.lstrip())])
+    return "\n\n".join(b for b, _ in saida)
+
+
 def _bordas_soltas(md, itens, H):
     """Separa do parágrafo a linha de cabeçalho ou rodapé que o extrator colou nele ("…pro rata die. Empresa · Página
     1 de 3"): a linha mais alta e a mais baixa da página, quando estão na faixa da borda, viram blocos próprios, e a
@@ -1216,6 +1296,23 @@ def _texto_das_celulas(doc, i, caixas):
             return []
         finally:
             pagina.close()
+
+
+PROSA_PALAVRAS_MIN = 8  # palavras minúsculas de três letras ou mais: o parágrafo, não a linha de uma fórmula
+
+
+def _estatistica_na_prosa(bloco):
+    """O parágrafo que relata estatística ("F<sub>1,107</sub> = 401.9, p < 0.001", "r² ≥ 0.8"): os subscritos e os
+    sinais têm a densidade de uma fórmula, mas cada sinal liga um nome a um número, e o texto nativo já está certo. A
+    fórmula escrita como texto tem um sinal seguido de letra, de parêntese ou de outro sinal ("x = a + b"), de um
+    número que uma letra, um parêntese ou uma barra continuam ("y = 2x", "x = 1/2"), ou um somatório, uma integral,
+    uma raiz. O número pode vir sem o zero ("p = .042")."""
+    texto = re.sub(r"</?su[bp]>|[*_]", "", bloco)
+    if len(re.findall(r"(?<!\w)[a-zà-ÿ]{3,}(?!\w)", texto)) < PROSA_PALAVRAS_MIN or re.search(r"[÷Σ∑√∫∞^]", texto):
+        return False
+    return all(
+        re.match(r"\s*[-−–]?\s*\.?\d[\d.,]*(?![\w(/])", texto[m.end() :]) for m in re.finditer(r"[=×±≤≥≈]", texto)
+    )
 
 
 def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca, pendentes):
@@ -1278,6 +1375,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             if refeito:
                 md = refeito
     md = _bordas_soltas(md, itens_pg, H)
+    if posicionadas:
+        md = _paragrafos_partidos(md, posicionadas)
     dens = densidade_matematica(md)
     nativo = desifenizar(md)
     md, tabelas = limpar_tabelas(nativo)
@@ -1467,6 +1566,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
         and "|" not in b
         and "=" in b
         and (sum(b.count(ch) for ch in "=×÷Σ∑·±√∫≤≥≈∞^") + 3 * len(re.findall(r"<su[bp]>", b))) / len(b) >= 0.02
+        and not _estatistica_na_prosa(b)
     ]
     precisa_pagina = (eh_ocr and origem_texto != "pdfium") or dens >= 4.0 or lixo_nativo > 0.02
     # Fórmula escrita como texto: só o RECORTE do bloco vai para a IA (a página de texto não é retranscrita).
@@ -1768,6 +1868,13 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 )
                 # o título da seção, a qualquer distância: desempata a âncora quando parágrafos terminam igual
                 secao = _titulo_acima(itens, cx, [], H, secao=True)
+                # A legenda digital sobre uma foto de fundo é texto da página: fica no documento, e a leitura traz só
+                # o que a foto tem além dele (o título desenhado da capa, a foto)
+                texto_fica = (
+                    tipo == "imagem"
+                    and col["texto_visivel"]
+                    and (id(cx) in recortes_exatos or _sobrepoe((0, 0, W, H), cx) >= 0.99999)
+                )
                 tarefas.append(
                     {
                         "id": tid,
@@ -1777,6 +1884,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "caixa": visivel,
                         **({"titulo": titulo} if titulo else {}),
                         **({"vista_inteira": True} if id(cx) in vista_inteira else {}),
+                        **({"texto_fica": True} if texto_fica and ancora.strip() else {}),
                     }
                 )
                 info["regioes"].append(
@@ -1792,14 +1900,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                             if tipo == "desenho" and (fora := _texto_fora(itens, dentro)) is not None
                             else {}
                         ),
-                        # A legenda digital sobre uma foto de fundo é texto da página.
-                        **(
-                            {"preserva_texto": True}
-                            if tipo == "imagem"
-                            and col["texto_visivel"]
-                            and (id(cx) in recortes_exatos or _sobrepoe((0, 0, W, H), cx) >= 0.99999)
-                            else {}
-                        ),
+                        **({"preserva_texto": True} if texto_fica else {}),
                         **({"substitui_tabela": tabela_de[id(cx)]} if tipo == "tabela" else {}),
                         **(
                             {

@@ -960,3 +960,26 @@ def test_foto_menor_que_a_folha_fica_com_a_propria_caixa(tmp_path):
     (tarefa,) = Leitor().preparar(p).tarefas
 
     assert tarefa.caixa == pytest.approx([94, 444, 506, 706], abs=1)  # a foto com a margem de sempre
+    assert "não o transcreva de novo" not in tarefa.instrucao  # a foto não fica sob o texto: a leitura é a de sempre
+
+
+def test_foto_sob_o_texto_nativo_tem_leitura_so_do_que_falta(tmp_path):
+    """Capa da ficha do Webb: a foto cobre a folha, a prosa é texto nativo por cima e o título está só nos pixels. A
+    prosa fica no documento; a leitura visual é pedida só para o que a foto tem além dela, e o parágrafo que a
+    resposta repete mesmo assim sai da leitura, sem levar o título."""
+    p = tmp_path / "ficha.pdf"
+    _ficha(p, linhas=50, y0=760, colunas=(60,))
+    leitor = Leitor()
+    plano = leitor.preparar(p)
+    (tarefa,) = plano.tarefas
+    # a leitura troca a pontuação ("—" no lugar da vírgula), como os modelos fazem com aspas, apóstrofo e travessão
+    prosa = " ".join(f"Linha {k + 1} da prosa da ficha — no fundo." for k in range(3))
+
+    md = leitor.concluir(plano, {tarefa.id: f"# Ficha da Missão\n\nFoto: o telescópio.\n\n{prosa}"}).markdown
+    so_repete = leitor.concluir(plano, {tarefa.id: prosa}).markdown
+
+    assert "não o transcreva de novo" in tarefa.instrucao
+    assert "# Ficha da Missão\n\nFoto: o telescópio." in md
+    assert "Linha 1 da prosa da ficha — no fundo" not in md and md.count("Linha 1 da prosa da ficha, no fundo.") == 1
+    # a leitura que só repete o texto fica como veio: tirá-la toda a faria parecer não lida
+    assert "pendente" not in so_repete and "Linha 1 da prosa da ficha — no fundo" in so_repete
