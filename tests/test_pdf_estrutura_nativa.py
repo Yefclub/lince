@@ -2,6 +2,9 @@
 cabeçalho e rodapé corridos em documento curto, marca d'água e rótulo de campo de formulário. Cada teste gera o PDF e
 confere o que sai no Markdown, nas tarefas para a IA e nos metadados (issue 150)."""
 
+import math
+from types import SimpleNamespace
+
 import pytest
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -609,6 +612,114 @@ def test_pagina_so_com_o_grafico_nao_repete_os_rotulos_lidos(tmp_path):
     assert md.count("Jul") == 1 and md.count("93") == 1
 
 
+TRES_GRAFICOS = [
+    ("Norte", ["Jan", "Fev", "Mar"], [40, 55, 61]),
+    ("Sul", ["Abr", "Mai", "Jun"], [72, 68, 80]),
+    ("Leste", ["Jul", "Ago", "Set"], [33, 47, 52]),
+]
+
+
+def _graficos_lado_a_lado(caminho, curvo=""):
+    """Três gráficos de colunas lado a lado, com os meses na mesma altura: o extrator junta os rótulos dos três numa
+    linha só ("Jan Fev Mar Abr Mai Jun Jul Ago Set"), como os mapas de detalhe do folheto do NPS. `curvo` é um rótulo
+    escrito em arco no gráfico do meio, letra a letra, cada uma com o seu ângulo (o nome do rio no mapa)."""
+    W, H = landscape(A4)
+    c = canvas.Canvas(str(caminho), pagesize=(W, H))
+    c.setFont("Helvetica", 10)
+    c.drawString(60, H - 80, "Os três gráficos abaixo mostram as entregas mensais de cada região, em milhares.")
+    for g, (nome, meses, valores) in enumerate(TRES_GRAFICOS):
+        x0 = 60 + g * 250
+        c.setFont("Helvetica-Bold", 9)
+        c.drawString(x0, H - 130, f"Região {nome}")
+        c.line(x0, H - 330, x0 + 200, H - 330)
+        c.line(x0, H - 330, x0, H - 150)
+        c.setFont("Helvetica", 8)
+        for k, (mes, v) in enumerate(zip(meses, valores, strict=True)):
+            x = x0 + 25 + k * 60
+            c.setFillColor(colors.HexColor("#2f6fad"))
+            c.rect(x, H - 330, 30, v * 2, stroke=0, fill=1)
+            c.setFillColor(colors.black)
+            c.drawCentredString(x + 15, H - 327 + v * 2, str(v))
+            c.drawCentredString(x + 15, H - 342, mes)
+    px, py = 300, H - 200
+    for k, letra in enumerate(curvo):
+        angulo = 30 - 8 * k
+        c.saveState()
+        c.translate(px, py)
+        c.rotate(angulo)
+        c.setFont("Helvetica-Oblique", 7)
+        c.drawString(0, 0, letra)
+        c.restoreState()
+        avanco = c.stringWidth(letra, "Helvetica-Oblique", 7)
+        px, py = px + avanco * math.cos(math.radians(angulo)), py + avanco * math.sin(math.radians(angulo))
+    c.setFont("Helvetica", 10)
+    c.drawString(60, H - 400, "A região Sul manteve a maior média do trimestre, seguida da Norte e da Leste.")
+    c.save()
+
+
+def _leituras(plano, ler=lambda g: True):
+    """A leitura de cada gráfico (o de posição `g` só se `ler(g)`), achado pela caixa da tarefa."""
+    leituras = {}
+    for t in plano.tarefas:
+        g = round((t.caixa[0] - 60) / 250)
+        nome, meses, valores = TRES_GRAFICOS[g]
+        tabela = "\n".join(f"| {m} | {v} |" for m, v in zip(meses, valores, strict=True))
+        if ler(g):
+            leituras[t.id] = f"Gráfico (colunas): Região {nome}\n\n| Mês | Entregas |\n| --- | --- |\n{tabela}"
+    return leituras
+
+
+def test_rotulos_de_graficos_lado_a_lado_saem_por_grafico(tmp_path):
+    """NPS, p. 1: a linha do extrator atravessa os mapas de detalhe e junta os rótulos deles. Sem a leitura da IA, o
+    texto nativo traz os rótulos de cada gráfico num parágrafo próprio, da esquerda para a direita, e o rótulo em arco
+    sai como palavra (o extrator dava "rente" e "Cor" separados e fora de ordem)."""
+    p = tmp_path / "tres.pdf"
+    _graficos_lado_a_lado(p, curvo="Corrente")
+    leitor = lince.Leitor()
+    plano = leitor.preparar(p)
+
+    md = leitor.concluir(plano, {}).markdown
+
+    assert len(plano.tarefas) == 3
+    paragrafos = md.split("\n\n")
+    norte, sul, leste = (next(b for b in paragrafos if meses[0] in b) for _, meses, _ in TRES_GRAFICOS)
+    assert len({norte, sul, leste}) == 3
+    assert all(m in b for b, (_, meses, _) in zip((norte, sul, leste), TRES_GRAFICOS, strict=True) for m in meses)
+    assert all(
+        str(v) in b for b, (_, _, valores) in zip((norte, sul, leste), TRES_GRAFICOS, strict=True) for v in valores
+    )
+    assert "Corrente" in sul
+    assert md.index(norte) < md.index(sul) < md.index(leste)
+    assert md.index("Os três gráficos abaixo") < md.index(norte) < md.index("A região Sul manteve")
+
+
+def test_rotulos_de_graficos_lidos_lado_a_lado_nao_se_repetem(tmp_path):
+    """Com os três gráficos lidos, o parágrafo de rótulos de cada um só repete a leitura dele: sai, como sai o rótulo
+    de uma figura sozinha. Antes, a linha que juntava os três não era de nenhum e ficava, com os meses repetidos."""
+    p = tmp_path / "tres.pdf"
+    _graficos_lado_a_lado(p)
+    leitor = lince.Leitor()
+    plano = leitor.preparar(p)
+
+    md = leitor.concluir(plano, _leituras(plano)).markdown
+
+    assert all(md.count(mes) == 1 for _, meses, _ in TRES_GRAFICOS for mes in meses)
+    assert "A região Sul manteve a maior média" in md
+
+
+def test_rotulos_do_grafico_nao_lido_ficam_com_os_lidos_lado_a_lado(tmp_path):
+    """Nada some: sem a leitura do gráfico da direita, os rótulos dele continuam no texto, e os dos lidos saem."""
+    p = tmp_path / "tres.pdf"
+    _graficos_lado_a_lado(p)
+    leitor = lince.Leitor()
+    plano = leitor.preparar(p)
+
+    md = leitor.concluir(plano, _leituras(plano, lambda g: g != 2)).markdown
+
+    assert all(md.count(mes) == 1 for _, meses, _ in TRES_GRAFICOS for mes in meses)
+    assert all(str(v) in md for v in TRES_GRAFICOS[2][2])
+
+
 def test_desenho_nao_cresce_para_conter_imagem_se_ficaria_ilegivel(tmp_path):
     """Crescer o recorte do painel até a foto que passa da borda faria ele passar do lado que o provedor lê sem
     reduzir: aí a foto continua com a leitura própria, inteira, e o painel fica como estava."""
@@ -639,3 +750,64 @@ def test_desenho_nao_cresce_para_conter_imagem_se_ficaria_ilegivel(tmp_path):
     assert sorted(t.tipo for t in tarefas) == ["desenho", "imagem"]
     (imagem,) = [t for t in tarefas if t.tipo == "imagem"]
     assert imagem.caixa[0] <= 680 and imagem.caixa[2] >= 880  # a foto inteira
+
+
+def _rotulo(texto, x, y, rotation=0):
+    return SimpleNamespace(
+        text=texto, x=x, y=y, width=6 * len(texto), height=8, font_size=8, is_bold=False, rotation=rotation, font="F"
+    )
+
+
+DOIS_MAPAS = [("desenho", (0, 0, 100, 100)), ("desenho", (100, 0, 200, 100))]
+ROTULOS_DOS_DOIS = [
+    _rotulo("Post", 10, 60),
+    _rotulo("Office", 10, 45),
+    _rotulo("Drive", 10, 30),
+    _rotulo("Lodge", 110, 60),
+    _rotulo("Park", 110, 30),
+]
+
+
+def test_rotulos_com_ligadura_perdida_e_palavras_coladas_saem_por_figura():
+    """NPS, p. 1: o extrator perde parte da ligadura ("Ofce") e cola os rótulos vizinhos ("DrivePark"). As palavras
+    posicionadas têm o texto certo: cada mapa sai com os rótulos dele, e "Ofce" volta a ser "Office"."""
+    from lince.pdf import _rotulos_por_figura
+
+    md = _rotulos_por_figura("# Mapas\n\nPost Lodge\n\nOfce DrivePark", ROTULOS_DOS_DOIS, DOIS_MAPAS)
+
+    assert md == "# Mapas\n\nPost Office Drive\n\nLodge Park"
+
+
+def test_palavra_que_nao_e_de_rotulo_fica_depois_dos_rotulos_por_figura():
+    """Nada some: a palavra do bloco que não fecha um rótulo fica num parágrafo depois dos das figuras."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = ROTULOS_DOS_DOIS + [_rotulo(w, 10 + 100 * (k % 2), 15 - k) for k, w in enumerate("ABCDEF")]
+
+    md = _rotulos_por_figura("Post Lodge Office Drive Park A B C D E F Zz", rotulos, DOIS_MAPAS)
+
+    assert md == "Post Office Drive A C E\n\nLodge Park B D F\n\nZz"
+
+
+def test_rotulos_de_figura_sobre_o_canto_de_outra_ficam_como_estavam():
+    """NPS, p. 2: o mapa regional passa sobre o canto do mapa do parque. Não são figuras lado a lado, e os rótulos
+    dos dois ficam como o extrator deu, em vez de virar dois parágrafos longos."""
+    from lince.pdf import _rotulos_por_figura
+
+    parque, regional = (0, 0, 300, 300), (240, 150, 440, 320)
+    rotulos = [_rotulo("Ashton", 20, 200), _rotulo("Butte", 400, 300), _rotulo("Lake", 20, 100)]
+    md = "Ashton\n\nButte\n\nLake"
+
+    assert _rotulos_por_figura(md, rotulos, [("desenho", parque), ("desenho", regional)]) == md
+
+
+def test_frase_que_cita_rotulos_das_figuras_fica_como_estava():
+    """Só o bloco feito de rótulos é refeito: a frase que cita alguns deles (um quarto das palavras não é de rótulo)
+    continua inteira no lugar dela."""
+    from lince.pdf import _rotulos_por_figura
+
+    md = "Post Lodge Drive abertos\n\nPost Lodge\n\nOffice Drive Park"
+
+    assert _rotulos_por_figura(md, ROTULOS_DOS_DOIS, DOIS_MAPAS) == (
+        "Post Lodge Drive abertos\n\nPost Office Drive\n\nLodge Park"
+    )
