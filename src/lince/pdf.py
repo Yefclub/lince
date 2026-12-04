@@ -13,6 +13,7 @@ import os  # noqa: F401
 import re  # noqa: F401
 import threading
 import time
+import unicodedata
 import zipfile  # noqa: F401
 from collections import Counter, OrderedDict, defaultdict, deque
 from concurrent.futures.process import BrokenProcessPool
@@ -2516,11 +2517,6 @@ ROTULOS_PARTE = 0.9
 # fração da menor largura que duas figuras lado a lado podem ter em comum: o mapa regional sobre o canto do mapa do
 # parque (NPS, p. 2) tem 37 %; os mapas de detalhe, encostados, nada
 ROTULOS_VIZINHAS = 0.1
-# fração do corpo: pedaços de um rótulo girado a até essa distância um do outro são da mesma palavra. As letras de uma
-# palavra se tocam ou se sobrepõem; o espaço tem uns 0,28 do corpo, e a caixa girada o encurta para uns 0,2
-ROTULOS_VAO = 0.05
-# pedaços girados emendados, no máximo, por página: cada um é comparado com todos os outros
-ROTULOS_GIRADOS_MAX = 600
 # as ligaduras que o extrator perde em parte ("Oﬃce" sai "Ofce"), das mais longas para as mais curtas
 LIGADURAS = ("ffi", "ffl", "ff", "fi", "fl")
 
@@ -2533,62 +2529,13 @@ def _lado_a_lado(a, b) -> bool:
     return altura >= 0.5 * min(a[3] - a[1], b[3] - b[1]) and largura <= ROTULOS_VIZINHAS * min(a[2] - a[0], b[2] - b[0])
 
 
-def _cadeias(itens):
-    """Os itens com os pedaços de cada rótulo girado emendados num item só, cada um com os pedaços de que veio. O nome
-    do rio ao longo do curso (no NPS) vem em pedaços de uma ou mais letras ("So" e "uth"), cada um com o seu ângulo.
-    O pedaço seguinte é o da mesma fonte, girado também, que começa a até ROTULOS_VAO do corpo do anterior e fica à
-    frente dele na direção do texto; os pares mais próximos se ligam primeiro."""
-    girados = [x for x in itens if x.rotation]
-    if len(girados) > ROTULOS_GIRADOS_MAX:
-        girados = []
-
-    def vao(a, b):
-        return max(0, b.x - (a.x + a.width), a.x - (b.x + b.width), b.y - (a.y + a.height), a.y - (b.y + b.height))
-
-    pares = []
-    for a in girados:
-        _tique()
-        dx, dy = math.cos(math.radians(a.rotation)), math.sin(math.radians(a.rotation))
-        for b in girados:
-            if (
-                b is not a
-                and b.font == a.font
-                and (v := vao(a, b)) <= ROTULOS_VAO * a.font_size
-                and (b.x + b.width / 2 - a.x - a.width / 2) * dx + (b.y + b.height / 2 - a.y - a.height / 2) * dy > 0
-            ):
-                pares.append((v, abs(b.x - a.x) + abs(b.y - a.y), a, b))
-    seguinte, anterior = {}, set()
-    for _, _, a, b in sorted(pares, key=lambda p: p[:2]):
-        if id(a) not in seguinte and id(b) not in anterior:
-            seguinte[id(a)] = b
-            anterior.add(id(b))
-    cadeias, usados = [], set()
-    for x in girados:
-        if id(x) in anterior:
-            continue
-        cadeia = [x]
-        while id(cadeia[-1]) in seguinte and id(seguinte[id(cadeia[-1])]) not in usados:
-            cadeia.append(seguinte[id(cadeia[-1])])
-            usados.add(id(cadeia[-1]))
-        if len(cadeia) > 1:
-            usados.add(id(x))
-            x0, y0 = min(p.x for p in cadeia), min(p.y for p in cadeia)
-            emendado = SimpleNamespace(
-                text="".join(p.text.strip() for p in cadeia),
-                x=x0,
-                y=y0,
-                width=max(p.x + p.width for p in cadeia) - x0,
-                height=max(p.y + p.height for p in cadeia) - y0,
-                font_size=x.font_size,
-                is_bold=x.is_bold,
-                is_italic=x.is_italic,
-            )
-            cadeias.append((emendado, cadeia))
-    return [(x, [x]) for x in itens if id(x) not in usados] + cadeias
-
-
 def _sem_marcacao(texto) -> str:
     return re.sub(r"</?\w+>|\*+", " ", texto)
+
+
+def _caracteres(texto) -> Counter:
+    """Os caracteres do texto, sem espaço, marcação e hífen de fim de linha, para conferir que nada some."""
+    return Counter(re.sub(r"\s|-", "", unicodedata.normalize("NFKC", _sem_marcacao(texto)).casefold()))
 
 
 def _palavras(texto) -> list[str]:
@@ -2630,9 +2577,11 @@ def _rotulos_por_figura(md, itens, regioes):
     lado, e são feitos deles (pelo menos ROTULOS_PARTE das palavras), viram, no lugar do primeiro, um parágrafo por
     figura, refeito das palavras posicionadas: os rótulos dela na ordem das linhas, e as figuras da esquerda para a
     direita. O bloco com os rótulos de uma figura só fica onde está. A palavra do bloco vale pela do rótulo quando é a
-    mesma, quando o extrator perdeu parte de uma ligadura dela ("Ofce") ou quando emendou duas ("DrivePark"); o rótulo
-    girado sai emendado ("South", e não "So uth"). Nada some: a palavra do bloco que não fecha um rótulo posto num
-    parágrafo fica, como estava, num parágrafo depois deles."""
+    mesma, quando o extrator perdeu parte de uma ligadura dela ("Ofce") ou quando emendou duas ("DrivePark"). O rótulo
+    girado sai nos pedaços que o extrator dá ("So uth"): pela caixa deles não se distingue o vão entre as letras de uma
+    palavra do espaço entre duas. Nada some: a palavra do bloco que não fecha um rótulo posto num parágrafo fica, como
+    estava, num parágrafo depois deles; e, se ainda faltar algum caractere do bloco (a vírgula de "Lodge,"), o grupo
+    fica como o extrator deu."""
     figuras = [g for tp, g in regioes if tp in ("desenho", "imagem")]
     if not 2 <= len(figuras) <= ROTULOS_FIGURAS_MAX or not md.strip():
         return md
@@ -2666,9 +2615,9 @@ def _rotulos_por_figura(md, itens, regioes):
             if len(candidatos) > ROTULOS_MAX:
                 return md
     rotulos = defaultdict(list)  # grupo: (palavras do item, figura dele, item)
-    # o rótulo girado entra emendado, mas com as palavras dos pedaços: são elas que o extrator dá ("D rive")
-    for x, pedacos in _cadeias(candidatos):
-        if (k := da_figura(x)) is not None and (ws := Counter(w for p in pedacos for w in _palavras(p.text))):
+    for x in candidatos:
+        if ws := Counter(_palavras(x.text)):
+            k = da_figura(x)
             rotulos[raiz(k)].append((ws, k, x))
     blocos = md.split("\n\n")
     trocas = {}
@@ -2719,26 +2668,41 @@ def _rotulos_por_figura(md, itens, regioes):
         texto = "\n\n".join(blocos[k] for k in deles)
         vale = das_figuras(texto)
         falta = Counter(w for _, _, lidas in vale for w in lidas)
-        por_figura, postas = {}, Counter()
+        por_figura = {}
         for ws, k, x in sorted(dele, key=lambda r: (-r[2].y, r[2].x)):
             if ws <= falta:
                 falta -= ws
-                postas += ws
                 por_figura.setdefault(k, []).append(x)
         if len(por_figura) < 2:
             continue
         ordem = sorted(por_figura, key=lambda k: figuras[k][0])  # lado a lado: da esquerda para a direita
         novos = [desifenizar(_formatado([x for ln in _linhas_de(por_figura[k]) for x in ln["itens"]])) for k in ordem]
-        # a palavra do texto que não fechou um rótulo posto fica como estava, na ordem do texto (a de fora dos rótulos,
-        # os pedaços de um rótulo partido entre linhas, o símbolo)
-        sobras, anterior = [], None
+        # o que não fechou um rótulo posto fica como estava, na ordem do texto: o trecho de fora dos rótulos, o pedaço
+        # de um rótulo partido entre linhas, a metade de uma palavra colada cujo rótulo não fechou ("Park" de
+        # "DrivePark")
+        sobras, trechos = [], defaultdict(list)
         for i, t, lidas in vale:
-            if lidas and Counter(lidas) <= postas:
-                postas -= Counter(lidas)
-            elif i != anterior:
-                sobras.append(t)
-                anterior = i
+            trechos[i].append((t, lidas))
+        for partes in trechos.values():
+            soltas = []  # de cada palavra do trecho, as palavras de rótulo dela que ficaram sem lugar
+            for _, lidas in partes:
+                aqui = []
+                for w in lidas:
+                    if falta[w] > 0:
+                        falta[w] -= 1
+                        aqui.append(w)
+                soltas.append(aqui)
+            t, lidas = partes[0]
+            if all(not aqui for aqui in soltas) and all(lidas for _, lidas in partes):
+                continue  # o trecho todo foi posto
+            if len(partes) == 1 and len(lidas) == 2 and len(soltas[0]) == 1 and re.fullmatch(r"\w+", t):
+                corte = len(lidas[0])  # a metade de "DrivePark" que não foi posta
+                sobras.append(t[:corte] if soltas[0][0] == lidas[0] else t[corte:])
+            else:
+                sobras.append(t)  # inteiro, com a pontuação ("0.5"), mesmo repetindo a parte que foi posta
         novos += [" ".join(sobras)] if sobras else []
+        if _caracteres(texto) - _caracteres("\n\n".join(novos)):
+            continue  # algum caractere ficaria de fora (a vírgula de "Lodge,"): o grupo fica como o extrator deu
         trocas[deles[0]] = novos
         trocas.update({k: [] for k in deles[1:]})
     if not trocas:
