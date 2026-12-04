@@ -24,8 +24,8 @@ MODOS = {
 
 # A nota que o recorte chama com número sobrescrito fica fora dele, quase sempre no rodapé da página.
 NOTAS = (
-    "NOTAS da página que o recorte{} chama pelo número sobrescrito, fora da imagem: escreva cada uma no fim da"
-    " leitura, como nota, com o número da chamada:"
+    "NOTAS de rodapé que o recorte{} chama pelo número sobrescrito. Elas estão fora da imagem e já ficam no documento:"
+    " não as copie; mantenha a chamada e use a nota só para entender o que ela marca:"
 )
 
 # O título da seção fica fora do recorte quando há prosa entre ele e o desenho.

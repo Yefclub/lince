@@ -445,3 +445,32 @@ def test_linha_do_rodape_vai_para_o_fim_da_pagina(tmp_path, monkeypatch):
     assert md.rstrip().endswith(
         f"{direita}\n\n1) IPCA médio dos trimestres.\n\nDivulgação: sexta-feira, 14 de novembro de 2025"
     )
+
+
+def test_titulo_igual_ao_rodape_fica_no_topo(tmp_path, monkeypatch):
+    """Census: o rodapé repete o título da página ("1 Poverty in the United States: 2023 U.S. Census Bureau"), e o
+    extrator o junta num bloco com o número. O bloco de texto igual é o título do topo, que fica onde está."""
+    p = tmp_path / "relatorio.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    c.setFont("Helvetica-Bold", 16)
+    c.drawString(72, 720, "Poverty in the United States: 2023")
+    c.setFont("Helvetica", 10)
+    for k in range(6):
+        c.drawString(72, 680 - 13 * k, f"linha {k + 1} do texto da página")
+    c.setFont("Helvetica", 7)
+    c.drawString(40, 35, "1")
+    c.drawString(240, 35, "Poverty in the United States: 2023")
+    c.drawString(480, 35, "U.S. Census Bureau")
+    c.save()
+    corpo = " ".join(f"linha {k + 1} do texto da página" for k in range(6))
+    _extracao(
+        monkeypatch,
+        lambda i: (
+            f"# Poverty in the United States: 2023\n\n{corpo}\n\n**1** Poverty in the United States: 2023\n\n"
+            "U.S. Census Bureau"
+        ),
+    )
+
+    md = lince.ler(p).markdown
+
+    assert md.split("-->", 1)[1].lstrip().startswith("# Poverty in the United States: 2023")

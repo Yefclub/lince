@@ -1302,6 +1302,8 @@ def _rodape_no_fim(md, itens, H):
     texto = [re.sub(r"^#{1,6}[ \t]+|\*\*", "", b.strip()) for b in blocos]
     fim = []
     for pedaco in (" ".join(x.text.split()) for x in linha):
+        if sum(" ".join(x.text.split()) == pedaco for x in textos) > 1:
+            continue  # o mesmo texto em outro lugar da página (o título no topo igual ao rodapé): o bloco pode ser ele
         achados = [k for k, b in enumerate(texto) if b == pedaco and k not in fim]
         if len(achados) == 1:
             fim.append(achados[0])
@@ -1894,7 +1896,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 titulo = (
                     _titulo_acima(itens, cx, [o for _, o in regioes if o is not cx], H) if tipo == "desenho" else ""
                 )
-                notas = _notas_chamadas(ancora, itens, cx) if tipo in ("desenho", "imagem") else []
+                notas = _notas_chamadas(ancora, itens, cx, H) if tipo in ("desenho", "imagem") else []
                 # o título da seção, a qualquer distância: desempata a âncora quando parágrafos terminam igual
                 secao = _titulo_acima(itens, cx, [], H, secao=True)
                 # A legenda digital sobre uma foto de fundo é texto da página: fica no documento, e a leitura traz só
@@ -2045,20 +2047,28 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
 
 _SOBRESCRITOS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
 NOTA_MAX = 300  # caracteres da linha de uma nota de rodapé; acima disso é um parágrafo que começa com número
+# unidades de medida que levam expoente: o sobrescrito delas é potência ("km²"), não chamada de nota
+_UNIDADES = {"mm", "cm", "dm", "km", "nm", "µm", "μm", "ft", "in", "mi", "yd", "pol"}
 
 
-def _notas_chamadas(ancora, itens, caixa):
-    """As notas da página que o recorte chama com um número sobrescrito ("IPCA¹" na legenda do gráfico da PNAD): as
-    linhas abaixo dele que começam com o número ("1) IPCA médio dos trimestres.", "1.", "¹"). A nota fica fora do
-    recorte, quase sempre no rodapé, e a leitura não a veria."""
-    chamadas = {str(_SOBRESCRITOS.index(ch)) for ch in ancora if ch in _SOBRESCRITOS}
+def _notas_chamadas(ancora, itens, caixa, H):
+    """As notas de rodapé que o recorte chama com um número sobrescrito ("IPCA¹" na legenda do gráfico da PNAD): as
+    linhas abaixo dele, na faixa do rodapé, que começam com o número ("1) IPCA médio dos trimestres.", "1.", "¹"). A
+    nota fica fora do recorte e a leitura não a veria. Chamada é o sobrescrito colado a uma palavra; o de unidade
+    ("m²", "km²") ou de número ("10⁶") é potência."""
+    chamadas = {
+        str(_SOBRESCRITOS.index(ch))
+        for palavra, numero in re.findall(rf"([^\W\d_]+)([{_SOBRESCRITOS}]+)", ancora)
+        if len(palavra) > 1 and palavra.lower() not in _UNIDADES
+        for ch in numero
+    }
     if not chamadas:
         return []
     l, b, r, t = caixa
     notas = []
     for x in sorted(itens, key=lambda x: (-x.y, x.x)):
         texto = " ".join(x.text.split())
-        if x.y >= b or len(texto) > NOTA_MAX:
+        if x.y >= min(b, BORDA * H) or len(texto) > NOTA_MAX:
             continue
         if not (m := re.match(rf"([{_SOBRESCRITOS}]+|\d{{1,2}}[).])\s*[^\W\d_]", texto)):
             continue

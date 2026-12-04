@@ -484,6 +484,27 @@ def test_titulo_da_secao_vai_no_lote_com_o_numero_do_recorte(tmp_path):
     assert texto.count("TÍTULO DA SEÇÃO") == 1
 
 
+def test_nota_chamada_vai_no_lote_com_o_numero_do_recorte(tmp_path):
+    """No lote, a nota de rodapé acompanha o número do recorte que a chama, e só ele."""
+    from lince.agrupamento import agrupar
+    from lince.instrucoes import instrucao
+
+    (tmp_path / "ia").mkdir()
+    tarefas = []
+    for k in range(3):
+        Image.new("RGB", (300, 120), (40 * k, 90, 160)).save(tmp_path / "ia" / f"t{k}.png")
+        tarefas.append(
+            {"id": f"t{k}", "modo": "desenho", "ancora": ""}
+            | ({"notas": ["1) IPCA médio dos trimestres."]} if k == 2 else {})
+        )
+
+    (lote,), _ = agrupar(tarefas, str(tmp_path))
+    texto = instrucao(lote)
+
+    assert "NOTAS de rodapé que o recorte 3 chama" in texto and "<<<\n1) IPCA médio dos trimestres.\n>>>" in texto
+    assert texto.count("NOTAS de rodapé") == 1
+
+
 def test_figura_desempata_paragrafos_iguais_pelo_titulo_da_secao(tmp_path):
     """Três seções com o mesmo parágrafo, palavra por palavra: a figura da segunda fica na segunda."""
     p = tmp_path / "iguais.pdf"
@@ -1009,6 +1030,23 @@ def test_recorte_nao_leva_a_borda_do_quadro_vizinho(tmp_path):
     assert t > 614.25  # com o fio de cima
 
 
+def test_recorte_nao_leva_a_regua_que_passa_abaixo_dele(tmp_path):
+    """Census: a régua de largura cheia logo abaixo do gráfico, que vai de uma margem à outra da página, entrava na
+    margem de baixo do recorte. Ela passa do recorte dos dois lados e fica fora."""
+    p = tmp_path / "relatorio.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 160, 690, CORPO, 8)
+    _grafico(c, 160, 440, "Rendimento médio real")
+    c.setLineWidth(1.5)
+    c.line(40, 438, 572, 438)  # a régua da página, 2 pt abaixo do gráfico
+    _linhas(c, 160, 400, CORPO, 8)
+    c.save()
+
+    (tarefa,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"]
+
+    assert 438.75 < tarefa.caixa[1] <= 440
+
+
 def test_grafico_leva_a_nota_de_rodape_que_ele_chama(tmp_path):
     """PNAD: a legenda do gráfico chama "IPCA¹", e a nota "1) IPCA médio dos trimestres." está no rodapé da página,
     fora do recorte. A leitura recebe a nota chamada, e só ela."""
@@ -1024,3 +1062,24 @@ def test_grafico_leva_a_nota_de_rodape_que_ele_chama(tmp_path):
 
     assert "chama pelo número sobrescrito" in tarefa.instrucao
     assert "<<<\n1) IPCA médio dos trimestres.\n>>>" in tarefa.instrucao
+
+
+def test_potencia_e_titulo_numerado_nao_viram_nota(tmp_path):
+    """O sobrescrito da unidade ("R$ por m²") é potência, não chamada; e a nota é a linha do rodapé: o título
+    "2. Resultados regionais" no corpo, abaixo do gráfico, não é nota."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 160, 690, CORPO, 8)
+    _grafico(c, 160, 470, "Aluguel médio, em R$ por m²")
+    _grafico(c, 160, 260, "Rendimento médio real e IPCA²")
+    _linhas(c, 160, 220, ["2. Resultados regionais", *CORPO], 8)
+    _linhas(c, 40, 30, ["2) Valores deflacionados pelo IPCA."], 7, 9)
+    c.save()
+
+    aluguel, rendimento = sorted(
+        (t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"), key=lambda t: -t.caixa[3]
+    )
+
+    assert "NOTAS" not in aluguel.instrucao
+    assert "<<<\n2) Valores deflacionados pelo IPCA.\n>>>" in rendimento.instrucao
+    assert "Resultados regionais" not in rendimento.instrucao.split("NOTAS")[1].split(">>>")[0]
