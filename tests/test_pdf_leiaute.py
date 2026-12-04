@@ -1122,6 +1122,7 @@ def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno", foto_embaixo=False):
         c.setLineWidth(2)
         c.lines([(600, 400, 690, 120)])
         c.setLineWidth(1)
+        _linhas(c, 570, 100, ["Praia Verde"], 9)  # o nome escrito na foto verde, onde ela aparece
     _linhas(c, 300, 600, [rotulo_no_mapa], 9)
     for k, rotulo in enumerate(["Fonte Velha", "Vila do Cânion", "Lago Oeste"]):
         x = 30 + 244 * k
@@ -1155,11 +1156,13 @@ def test_mapa_sobre_foto_leva_o_desenho_que_continua_alem_dela(tmp_path):
 
 def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
     """O mapa crescido passa sobre a foto desenhada antes dele, mas só a foto do mapa esconde a outra, no canto. No
-    recorte da foto de baixo sai em branco só esse canto; o resto dela, sob a caixa do mapa, fica."""
+    recorte da foto de baixo sai em branco só esse canto; o resto dela, sob a caixa do mapa, fica, com o texto escrito
+    nele."""
     p = tmp_path / "mapa.pdf"
     _mapa_sobre_foto(p, foto_embaixo=True)
 
     (foto,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem" and t.caixa[0] > 500]
+    assert "Praia Verde" in foto.instrucao  # o texto dela, à mostra, vai na leitura dela
 
     l, b, r, t = foto.caixa
     recorte = Image.open(io.BytesIO(foto.imagem)).convert("RGB")
@@ -1168,7 +1171,8 @@ def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
         return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
 
     assert cor(650, 230) == (255, 255, 255)  # o canto sob a foto do mapa
-    assert cor(580, 150)[1] > 120 and cor(740, 150)[1] > 120  # sob a caixa do mapa, mas à mostra na página
+    verde = (40, 160, 90)
+    assert cor(580, 150) == verde and cor(740, 150) == verde  # sob a caixa do mapa, mas à mostra na página
 
 
 def _cruzadas(caminho, n):
@@ -1319,6 +1323,7 @@ def _fotos(caminho, fotos, recorte=None):
         [(60, 300, 480, 300, 0, False), (440, 420, 120, 80, 0, False)],  # e o que passa da borda, com o meio dentro
         [(60, 300, 300, 300, 0, False), (340, 560, 200, 200, 0, False)],  # cobre 4 % do canto: só encosta
         [(60, 300, 60, 250, 0, False), (60, 300, 480, 300, 0, False)],  # cobre a de baixo inteira: ela some
+        [(60, 300, 44, 44, 0, False), (84, 320, 44, 44, 0, False)],  # ícones menores que uma figura, juntos uma
         # cobre o canto, mas girada ou transparente: a de baixo aparece em volta do losango ou do disco
         [(60, 300, 300, 300, 0, False), (300, 500, 200, 200, 30, False)],
         [(60, 300, 300, 300, 0, False), (280, 480, 200, 200, 0, True)],
@@ -1326,20 +1331,20 @@ def _fotos(caminho, fotos, recorte=None):
 )
 def test_foto_que_nao_esconde_o_canto_da_outra_e_parte_dela(tmp_path, fotos):
     """Só a foto que cobre a outra em parte, com o meio fora dela, e esconde a área comum é outra figura. As fatias de
-    uma imagem, o detalhe por cima, a foto que só encosta, a que cobre a de baixo inteira e a de cima girada ou
-    transparente, que deixa ver a de baixo, continuam um recorte só: pintar a área comum de branco apagaria o que a
-    página mostra."""
+    uma imagem, o detalhe por cima, a foto que só encosta, a que cobre a de baixo inteira, os ícones menores que uma
+    figura e a de cima girada ou transparente, que deixa ver a de baixo, continuam um recorte só: pintar a área comum
+    de branco apagaria o que a página mostra."""
     p = tmp_path / "fotos.pdf"
     _fotos(p, fotos)
 
     assert [t.tipo for t in Leitor().preparar(p).tarefas].count("imagem") == 1
 
 
-@pytest.mark.parametrize("x", [280, 279.5])
+@pytest.mark.parametrize("x", [280, 279])
 def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path, x):
     """NPS, p. 2: o mapa regional é uma imagem transparente, e o mapa do parque, embaixo, é recortado em volta dele. A
     área comum só mostra o regional: são duas figuras, e o canto sai em branco no recorte do parque. Vale também com o
-    regional meio ponto fora do recorte, que deixa ver uma lasca do parque na borda."""
+    regional um ponto fora do recorte, que deixa ver uma lasca do parque na borda."""
     p = tmp_path / "fotos.pdf"
     parque = [(60, 300), (360, 300), (360, 480), (280, 480), (280, 600), (60, 600)]  # sem o canto de cima à direita
     _fotos(p, [(60, 300, 300, 300, 0, False), (x, 480, 200, 200, 0, True)], recorte=parque)
