@@ -624,12 +624,15 @@ def _coleta(doc, i):
         caminhos_visiveis = {}
         W, H = page.get_size()
         texto_visivel = False
+        imagens = []
         for tipo, raw, (l, b, r, t) in objetos(page, limitar_imagens=True, caminhos_visiveis=caminhos_visiveis):
             if len(objs) == OBJETOS_MAX:
                 return PESADA
             # na origem da área visível, como as posições do pdf_inspector e a página renderizada (MediaBox ou CropBox
             # com a origem fora do zero, comum em desenho exportado de CAD)
             objs.append((tipo, (l - ox, b - oy, r - ox, t - oy)))
+            if tipo == c.FPDF_PAGEOBJ_IMAGE:
+                imagens.append((len(objs) - 1, raw))
             if tipo == c.FPDF_PAGEOBJ_PATH and (papel := papel_retangulo(raw, objs[-1][1], W, H)):
                 papeis[len(objs) - 1] = papel
             if not texto_visivel and tipo == c.FPDF_PAGEOBJ_TEXT:
@@ -640,6 +643,8 @@ def _coleta(doc, i):
             "rotacao": page.rotacao_exibida,
             "origem": (ox, oy),
             "objs": objs,
+            # os pares de fotos em que a de cima esconde a de baixo, e onde cada uma dessas de baixo aparece
+            **dict(zip(("cobrem", "aparece"), _fotos_que_cobrem(page, objs, imagens, W, H), strict=True)),
             "papeis": papeis,
             "caminhos_visiveis": {k: (l - ox, b - oy, r - ox, t - oy) for k, (l, b, r, t) in caminhos_visiveis.items()},
             "n": c.FPDFPage_CountObjects(page.raw),
@@ -1352,7 +1357,10 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     W, H, objs, rotacao = col["W"], col["H"], col["objs"], col["rotacao"]
     # Imagens vizinhas viram um grupo: texto fatiado em imagens ("Version 8 –
     # March 2025" da capa da Falcon são 6 fatias) e logotipo pequeno contam.
-    imgs = [list(bx) for tipo, bx in objs if tipo == c.FPDF_PAGEOBJ_IMAGE and bx[0] < bx[2] and bx[1] < bx[3]]
+    indices_imgs = [
+        k for k, (tipo, bx) in enumerate(objs) if tipo == c.FPDF_PAGEOBJ_IMAGE and bx[0] < bx[2] and bx[1] < bx[3]
+    ]
+    imgs = [list(objs[k][1]) for k in indices_imgs]
     itens_txt = [x for x in itens_pg if not x.text.startswith("[Image:")]
     ocultos = texto_oculto_pdf(col["fundo"], itens_txt, imgs, W, H, tique=_tique)
     alt = col["texto"] if eh_ocr else ""
@@ -1424,21 +1432,32 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
     # regiões: raster + vetor
     regioes = []
     grupos = []
-    for bx in imgs:
+    cobrem, aparece = col["cobrem"], col["aparece"]
+
+    def separadas(a, b):
+        # a foto que cobre só o canto de outra, desenhada antes, é outra figura (o mapa regional do NPS)
+        return any((i, k) in cobrem or (k, i) in cobrem for i in a for k in b)
+
+    for k_img, bx in zip(indices_imgs, imgs, strict=True):
         _tique()
+        membros = {k_img}
         mudou = True
         while mudou:
             mudou = False
-            for g in grupos:
-                if not (bx[2] + 8 < g[0] or g[2] + 8 < bx[0] or bx[3] + 2 < g[1] or g[3] + 2 < bx[1]):
+            for g, outros in grupos:
+                if not (bx[2] + 8 < g[0] or g[2] + 8 < bx[0] or bx[3] + 2 < g[1] or g[3] + 2 < bx[1]) and not separadas(
+                    membros, outros
+                ):
                     bx = [min(bx[0], g[0]), min(bx[1], g[1]), max(bx[2], g[2]), max(bx[3], g[3])]
-                    grupos.remove(g)
+                    membros |= outros
+                    grupos.remove((g, outros))
                     mudou = True
                     break
-        grupos.append(bx)
-    for l, b, r, t in sorted(grupos, key=lambda g: -g[3]):
+        grupos.append((bx, membros))
+    fotos_da_regiao = {}  # id da caixa da região -> índices, em objs, das imagens dela
+    for (l, b, r, t), membros in sorted(grupos, key=lambda g: -g[0][3]):
         linha_de_texto = (t - b) >= 8 and (r - l) / max(t - b, 1) >= 4
-        if (r - l) * (t - b) / (W * H) >= 0.005 or linha_de_texto:
+        if (r - l) * (t - b) / (W * H) >= FIGURA_MIN or linha_de_texto:
             # Uma ilustração de fundo quase da largura da folha pode começar no meio
             # de uma coluna digital. Inclui as linhas realmente atravessadas por sua borda.
             if W > 2 * H and r - l >= 0.8 * W and t - b >= 0.9 * H:
@@ -1454,7 +1473,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 (l, b, r, t), aviso = _faixa_da_ilustracao([l, b, r, t], objs, itens_pg, W, H, col["fundo"])
                 if aviso:
                     pendentes.append(f"página {i + 1}: {aviso}")
-            regioes.append(("imagem", [l, b, r, t]))
+            regioes.append(("imagem", caixa := [l, b, r, t]))
+            fotos_da_regiao[id(caixa)] = membros
     registro = [(m, x.text) for m, x in ocultos]
     # Texto que o extrator descartou (ex.: modo de renderização invisível) mas a camada de texto tem:
     # não vai para o corpo, mas é sinal de ataque quando a página não é um scan.
@@ -1534,10 +1554,11 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             # O desenho de página inteira em volta de um mapa sai (a foto já é lida), mas o que fica fora dela (os
             # mapas de detalhe, a legenda) é figura própria, um recorte por painel.
             vistas = _fora_das_fotos(objetos_figuras, papeis, grandes, W, H, itens_pg, col["fundo"], caixas_de_grade)
+            vistas = _fotos_com_o_desenho(fotos, vistas, objetos_figuras, itens_pg, W, H)
             vista_inteira.update(id(d) for d, incerta in vistas if incerta)
             figuras = [*figuras, *((d, d, False) for d, _ in vistas)]
             # a foto pequena dentro de um painel vai na leitura dele, se o painel ficar como figura
-            fotos_do_painel = {id(d): [id(f) for f in fotos if _sobrepoe(f, d) > 0.9] for d, _ in vistas}
+            fotos_do_painel = {id(d): [id(f) for f in fotos if _sobrepoe(f, d) > FOTO_DO_PAINEL_MIN] for d, _ in vistas}
             break
     for g, desenho, figura_identificada in figuras:
         _tique()
@@ -1835,7 +1856,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
             itens = [t for t in itens_pg if not t.text.startswith("[Image:")]
             for j, (tipo, cx) in enumerate(regioes, 1):
                 l, b, r, t = cx
-                m = 0 if id(cx) in recortes_exatos else 6
+                m = 0 if id(cx) in recortes_exatos else RECORTE_MARGEM
                 visivel = [max(0, l - m), max(0, b - m), min(W, r + m), min(H, t + m)]
                 if m:
                     visivel = _sem_bordas_vizinhas(visivel, cx, objs)
@@ -1857,7 +1878,50 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 if box[2] <= box[0] or box[3] <= box[1]:  # nada visível desta região na imagem renderizada
                     continue
                 tid = f"p{i + 1:03d}-r{j}"
-                recorte = de_pe(full.crop(box), rotacao)  # de pé, como a página é exibida
+                recorte = full.crop(box)
+                por_cima = (
+                    _por_cima(cx, visivel, regioes, fotos_da_regiao, cobrem, aparece, objs)
+                    if tipo == "imagem"
+                    else None
+                )
+                if por_cima:
+                    from PIL import Image, ImageChops, ImageDraw
+
+                    # a mesma área de `_pintado`, em pixels do recorte
+                    mascara = Image.new("L", recorte.size, 0)
+                    pintura = ImageDraw.Draw(mascara)
+
+                    def em_pixels(o, box=box):
+                        return (
+                            o[0] * fator - box[0],
+                            (H - o[3]) * fator - box[1],
+                            o[2] * fator - box[0],
+                            (H - o[1]) * fator - box[1],
+                        )
+
+                    de_cima, fotos, pares = por_cima
+                    for o in de_cima:
+                        pintura.rectangle(em_pixels(o), fill=255)
+                    for o in fotos:
+                        pintura.rectangle(em_pixels(o), fill=0)
+                    for a, foto, (l0, t0, mostra) in pares:
+                        # na figura de cima também: a linha de pixels na borda da foto de baixo é das duas
+                        for zona in (*de_cima, foto):
+                            e = interseccao(_folga(a, MOLDURA_FOLGA), zona)
+                            x0, y0, x1, y1 = (round(v) for v in em_pixels(e))
+                            pedaco = (round(e[0] - l0), round(t0 - e[3]), round(e[2] - l0), round(t0 - e[1]))
+                            if x1 > x0 and y1 > y0 and pedaco[2] > pedaco[0] and pedaco[3] > pedaco[1]:
+                                # fora da foto de baixo, a máscara recortada sai apagada: nada dela aparece ali
+                                nao_mostra = ImageChops.invert(mostra.crop(pedaco))
+                                mascara.paste(
+                                    255,
+                                    (x0, y0, x1, y1),
+                                    nao_mostra.resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST),
+                                )
+                    for a, _, _ in pares:  # por último: a folga do que aparece lascaria a borda da área escondida
+                        pintura.rectangle(em_pixels(a), fill=255)
+                    (recorte := recorte.copy()).paste((255, 255, 255), (0, 0, *recorte.size), mascara)
+                recorte = de_pe(recorte, rotacao)  # de pé, como a página é exibida
                 ampliada = None
                 if so_ocr and tipo == "imagem" and fator > base:
                     from PIL import Image
@@ -1880,13 +1944,26 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 recorte.save(f"{pasta}/ia/{tid}.png")
                 if ampliada is not None:
                     _detalhes_do_scan(ampliada, box, col.get("caixas_ocr", []), fator, H, tid, i, pasta, tarefas, info)
-                dentro = [x for x in itens if l - 2 <= x.x <= r + 2 and b - 2 <= x.y <= t + 2]
+                dentro = [
+                    x
+                    for x in itens
+                    if l - 2 <= x.x <= r + 2
+                    and b - 2 <= x.y <= t + 2
+                    and not (por_cima and _pintado(x.x, x.y, por_cima))
+                ]
                 ancora = " ".join(x.text for x in sorted(dentro, key=lambda x: (-x.y, x.x)))
                 if tipo == "tabela":
                     ancora = tabelas[tabela_de[id(cx)]]["md"]
                 if tipo == "formula":
                     ancora, indice_formula = formula_de[id(cx)]
-                acima = [x for x in itens if x.y >= t and not (l <= x.x <= r and b <= x.y <= t)]
+                # a figura por cima do canto do recorte é lida no recorte dela, com o título dela
+                acima = [
+                    x
+                    for x in itens
+                    if x.y >= t
+                    and not (l <= x.x <= r and b <= x.y <= t)
+                    and not (por_cima and _pintado(x.x, x.y, por_cima))
+                ]
                 # a linha acima na coluna da figura: a mais próxima da página inteira pode ser da coluna ao lado
                 acima = [x for x in acima if x.x < r and x.x + x.width > l and x.text.strip()] or acima
                 acima.sort(key=lambda x: x.y)
@@ -2257,6 +2334,159 @@ def _fora_das_fotos(objs, papeis, fotos, W, H, itens, fundo, grades):
     return vistas
 
 
+RECORTE_MARGEM = 6  # pt em volta da região no recorte: o antisserrilhado e a descendente da última linha
+
+
+# pt em volta da área que a foto de cima esconde em que o que a foto de baixo não mostra também sai do recorte dela: a
+# moldura e o fio da figura de cima, fora da foto dela (a 4,5 pt no mapa regional do NPS)
+MOLDURA_FOLGA = 6
+
+
+def _por_cima(caixa, visivel, regioes, fotos_da_regiao, cobrem, aparece, objs):
+    """O que cobre o canto do recorte de uma foto: as figuras de foto cuja foto cobre uma desta em parte e a esconde
+    (`_fotos_que_cobrem`; o mapa regional sobre o canto do mapa do parque, no NPS). A figura de cima é lida no recorte
+    dela, e o que é só dela sai em branco deste recorte (`_pintado`). Devolve (as figuras de cima, as caixas das fotos
+    desta, e de cada par conferido a área escondida, a caixa da foto desta e onde ela aparece), ou None."""
+    proprias = fotos_da_regiao.get(id(caixa))
+    if not proprias:
+        return None
+    de_cima, pares = [], []
+    for tp, g in regioes:
+        if tp != "imagem" or g is caixa:
+            continue
+        if not (g[0] < visivel[2] and g[2] > visivel[0] and g[1] < visivel[3] and g[3] > visivel[1]):
+            continue
+        dela = [(i, k) for i in proprias for k in fotos_da_regiao.get(id(g), ()) if (i, k) in cobrem]
+        if dela:
+            de_cima.append(g)
+            pares += [(interseccao(objs[i][1], objs[k][1]), objs[i][1], aparece[i]) for i, k in dela]
+    return (de_cima, [objs[i][1] for i in proprias], pares) if de_cima else None
+
+
+def _pintado(x, y, por_cima) -> bool:
+    """O ponto sai em branco do recorte de baixo: fica na área que a foto de cima esconde, perto dela (MOLDURA_FOLGA),
+    na figura de cima ou na foto de baixo, onde a foto de baixo não aparece (a moldura de cima, mesmo onde a figura de
+    cima não cresceu até ela), ou na figura de cima fora das fotos de baixo (o título). O resto das fotos de baixo fica,
+    com o que está desenhado nelas, mesmo sob a caixa da figura de cima (o mapa crescido que passa sobre elas)."""
+    de_cima, fotos, pares = por_cima
+
+    def em(o):
+        return o[0] <= x <= o[2] and o[1] <= y <= o[3]
+
+    na_de_cima = any(map(em, de_cima))
+    for a, foto, (l, t, mostra) in pares:
+        if em(a):
+            return True
+        if (na_de_cima or em(foto)) and em(_folga(a, MOLDURA_FOLGA)):
+            px, py = math.floor(x - l), math.floor(t - y)
+            if not (0 <= px < mostra.width and 0 <= py < mostra.height and mostra.getpixel((px, py))):
+                return True
+    return na_de_cima and not any(map(em, fotos))
+
+
+def _folga(a, d):
+    return (a[0] - d, a[1] - d, a[2] + d, a[3] + d)
+
+
+FOTO_DO_PAINEL_MIN = 0.9  # fração de uma foto dentro de um painel a partir da qual ela é dele
+
+# caminhos inteiros dentro de uma foto a partir dos quais o desenho é um mapa por cima dela (estradas, rios, limites)
+DESENHO_POR_CIMA_MIN = 20
+DENTRO_MIN = (
+    0.5  # fração da caixa de um caminho dentro da foto a partir da qual ele é do desenho dela que continua fora
+)
+PARTE_MIN = 0.5  # fração de uma figura de fora dentro do mapa crescido a partir da qual ela é parte dele
+
+
+def _fotos_com_o_desenho(fotos, vistas, objs, itens, W, H):
+    """O mapa do NPS é uma foto do relevo com o desenho por cima, e o desenho continua além dela: a estrada até a
+    borda da folha, o parque vizinho embaixo, a escala, a legenda. A foto sozinha cortava o mapa nas bordas, e o que
+    sobrava fora dela virava pedaços soltos. A foto com desenho por cima (DESENHO_POR_CIMA_MIN caminhos dentro dela)
+    cresce até os caminhos que saem dela com a maior parte (DENTRO_MIN) dentro dela e não numa outra foto, até a figura
+    de fora que fica pelo menos PARTE_MIN no mapa crescido e até o texto que a borda cortaria. A moldura em volta da
+    foto não conta. A figura vizinha que não é parte dele (os mapas de detalhe da faixa de cima) para o crescimento
+    daquele lado, com a margem do recorte; a que esse corte deixaria pela metade continua figura própria. O lado que
+    cresceu para antes da linha de texto vizinha, também com a margem. Muda as caixas das fotos e devolve as figuras
+    que sobram."""
+    caminhos = [g for tipo, g in objs if tipo == c.FPDF_PAGEOBJ_PATH]
+    textos = [x for x in itens if x.text.strip() and not x.text.startswith("[Image:")]
+
+    def comum(a, b):
+        return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+
+    def contem(a, g):
+        return a[0] <= g[0] and g[2] <= a[2] and a[1] <= g[1] and g[3] <= a[3]
+
+    for foto in fotos:
+        l, b, r, t = foto
+        # a foto dentro de um painel (as fotos do mapa de detalhe de Mammoth, no NPS) é lida com ele
+        if sum(contem(foto, p) for p in caminhos) < DESENHO_POR_CIMA_MIN or any(
+            _sobrepoe(foto, v) > FOTO_DO_PAINEL_MIN for v, _ in vistas
+        ):
+            continue
+        caixa = list(foto)
+        for p in caminhos:
+            dentro = comum(p, foto)
+            if (
+                dentro > 0
+                and dentro >= DENTRO_MIN * _area(p)
+                and not contem(foto, p)
+                and not contem(p, foto)
+                and all(comum(p, o) < dentro for o in fotos if o is not foto)
+            ):
+                caixa = _uniao(caixa, p)
+        partes = [v for v in vistas if _sobrepoe(v[0], caixa) >= PARTE_MIN]
+        for v, _ in partes:
+            caixa = _uniao(caixa, v)
+        # o rótulo que a borda corta ("West Yellowstone Visitor Information Center") é do mapa; o que fica no meio de
+        # outra foto é dela
+        borda = list(caixa)
+        for x in textos:
+            rotulo = [x.x, x.y, x.x + x.width, x.y + x.height]
+            meio = ((rotulo[0] + rotulo[2]) / 2, (rotulo[1] + rotulo[3]) / 2)
+            if 0 < comum(rotulo, borda) < _area(rotulo) and not any(
+                o[0] <= meio[0] <= o[2] and o[1] <= meio[1] <= o[3] for o in fotos if o is not foto
+            ):
+                caixa = _uniao(caixa, rotulo)
+        m = RECORTE_MARGEM
+        for v, _ in vistas:
+            if any(v is parte for parte, _ in partes):
+                continue
+            if comum(v, [caixa[0] - m, caixa[1] - m, caixa[2] + m, caixa[3] + m]) <= 0:
+                continue
+            # com a margem do recorte, que não pode levar uma lasca da figura vizinha
+            if v[1] >= t:
+                caixa[3] = max(t, min(caixa[3], v[1] - m))
+            elif v[3] <= b:
+                caixa[1] = min(b, max(caixa[1], v[3] + m))
+            elif v[0] >= r:
+                caixa[2] = max(r, min(caixa[2], v[0] - m))
+            elif v[2] <= l:
+                caixa[0] = min(l, max(caixa[0], v[2] + m))
+        for parte in partes:
+            if contem(caixa, parte[0]):
+                vistas.remove(parte)
+        for x in textos:
+            if comum([x.x, x.y, x.x + x.width, x.y + x.height], caixa) > 0:
+                continue
+            ao_lado = x.y < caixa[3] and x.y + x.height > caixa[1]
+            em_cima = x.x < caixa[2] and x.x + x.width > caixa[0]
+            if ao_lado and caixa[2] <= x.x < caixa[2] + m:
+                caixa[2] = max(r, x.x - m - 1)
+            elif ao_lado and caixa[0] - m < x.x + x.width <= caixa[0]:
+                caixa[0] = min(l, x.x + x.width + m + 1)
+            elif em_cima and caixa[3] <= x.y < caixa[3] + m:
+                caixa[3] = max(t, x.y - m - 1)
+            elif em_cima and caixa[1] - m < x.y + x.height <= caixa[1]:
+                caixa[1] = min(b, x.y + x.height + m + 1)
+        foto[:] = [max(0, caixa[0]), max(0, caixa[1]), min(W, caixa[2]), min(H, caixa[3])]
+    return vistas
+
+
+def _uniao(a, b):
+    return [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+
+
 def _texto_fora(itens, dentro):
     """O texto da página que está fora do recorte de um desenho, para a montagem não tirar do corpo um bloco que pode
     ser de fora dele ("" quando a página só tem o desenho). None quando não cabe no teto: sem a lista inteira, a
@@ -2274,6 +2504,110 @@ def parte_de_tabela(desenho, tabelas) -> bool:
 
 def _area(g):
     return max(0, g[2] - g[0]) * max(0, g[3] - g[1])
+
+
+FIGURA_MIN = 0.005  # fração da área da página a partir da qual uma foto é figura, e não ícone ou logotipo
+# fração da menor de duas fotos que a outra cobre a partir da qual ela cobre a outra em parte, e não só encosta
+SOBREPOSTA_MIN = 0.1
+# fração da foto de baixo que a de cima cobre a partir da qual a cobre inteira, e não só um canto: a de baixo some (a
+# faixa do quadro sob a foto repetida por cima dele, no EIA)
+ESCONDE_INTEIRA = 0.9
+FATIA_FOLGA = 2  # pt: as fatias de uma imagem têm o mesmo vão no outro eixo, a menos do arredondamento
+
+
+def _cobre_em_parte(baixo, cima) -> bool:
+    """A foto `cima` cobre só o canto da foto `baixo` (o mapa regional sobre o mapa do parque, no NPS): cobre pelo menos
+    SOBREPOSTA_MIN da menor, menos que ESCONDE_INTEIRA de `baixo`, e tem o meio fora de `baixo`. O detalhe por cima, com
+    o meio dentro, é parte da foto; as fatias de uma imagem, com o mesmo vão no outro eixo, também, mesmo quando uma
+    passa um pouco sobre a outra."""
+    comum = max(0, min(baixo[2], cima[2]) - max(baixo[0], cima[0])) * max(
+        0, min(baixo[3], cima[3]) - max(baixo[1], cima[1])
+    )
+    if not SOBREPOSTA_MIN * (min(_area(baixo), _area(cima)) or 1) <= comum < ESCONDE_INTEIRA * _area(baixo):
+        return False
+    if baixo[0] <= (cima[0] + cima[2]) / 2 <= baixo[2] and baixo[1] <= (cima[1] + cima[3]) / 2 <= baixo[3]:
+        return False
+    return not any(
+        abs(baixo[a] - cima[a]) <= FATIA_FOLGA and abs(baixo[z] - cima[z]) <= FATIA_FOLGA for a, z in ((0, 2), (1, 3))
+    )
+
+
+# fotos do tamanho de uma figura numa página a partir das quais nenhuma vira figura à parte por cobrir outra: os pares
+# conferidos crescem com o quadrado delas, e o folheto do NPS tem três
+FOTOS_GRANDES_MAX = 100
+# fotos de baixo conferidas por página, cada uma com duas renderizações da área que as de cima cobrem: o NPS tem uma
+FOTOS_COBERTAS_MAX = 8
+# pt para dentro da área comum na conferência: o pixel da borda pega o lado de fora quando a posição não cai na grade
+ESCONDIDA_BORDA = 2
+
+
+def _fotos_que_cobrem(page, objs, imagens, W, H):
+    """Os pares (de baixo, de cima), índices em `objs`, de fotos do tamanho de uma figura em que a de cima, desenhada
+    depois, cobre a de baixo em parte (`_cobre_em_parte`) e a de baixo não aparece na área comum: a página renderizada
+    ali sai igual sem ela. É o que a página mostra, seja qual for o motivo (a de cima opaca, ou a de baixo recortada
+    em volta da de cima, como no NPS); a de cima girada ou transparente deixa ver a de baixo e não conta. Só essas viram
+    figuras à parte. E, de cada foto de baixo desses pares, onde ela aparece (`_onde_aparece`): no recorte dela, o resto
+    da figura de cima sai em branco. Acima de FOTOS_GRANDES_MAX fotos, ou da FOTOS_COBERTAS_MAX-ésima foto de baixo, as
+    fotos ficam no mesmo recorte, como as que não se escondem: nada some. `imagens`: (índice em `objs`, objeto da
+    PDFium), na ordem de desenho. Mexe na página e a devolve como estava: chamar com a trava."""
+    grandes = [(k, raw) for k, raw in imagens if _area(objs[k][1]) >= FIGURA_MIN * W * H]
+    if len(grandes) > FOTOS_GRANDES_MAX:
+        return set(), {}
+    brutas = dict(grandes)
+    de_cima = defaultdict(list)
+    for j, (k, _) in enumerate(grandes):
+        for i, _ in grandes[:j]:
+            if _cobre_em_parte(objs[i][1], objs[k][1]):
+                de_cima[i].append(k)
+    cobrem, aparece = set(), {}
+    for i, ks in itertools.islice(de_cima.items(), FOTOS_COBERTAS_MAX):
+        onde = _onde_aparece(page, brutas[i], objs[i][1], W, H)
+        if onde is None:
+            continue
+        l, t, mostra = onde
+        for k in ks:
+            a = interseccao(objs[i][1], objs[k][1])
+            # os pixels inteiros dentro da área comum, sem a borda (a linha de cima da imagem é o topo da foto)
+            dentro = (
+                math.ceil(a[0] + ESCONDIDA_BORDA - l),
+                math.ceil(t - a[3] + ESCONDIDA_BORDA),
+                math.floor(a[2] - ESCONDIDA_BORDA - l),
+                math.floor(t - a[1] - ESCONDIDA_BORDA),
+            )
+            if dentro[2] > dentro[0] and dentro[3] > dentro[1] and mostra.crop(dentro).getbbox() is None:
+                cobrem.add((i, k))
+                aparece[i] = onde
+    return cobrem, aparece
+
+
+# pixels em volta de onde a foto de baixo aparece que contam como dela: o traço fino desenhado por cima dela (a
+# estrada, a letra do nome) não aparece com ou sem ela, e sairia como um risco branco no recorte dela
+APARECE_FOLGA = 1
+
+
+def _onde_aparece(page, raw, caixa, W, H):
+    """Onde a imagem `raw` aparece na página, na caixa dela: (esquerda, topo, máscara), a máscara a um pixel por ponto
+    e acesa onde a página renderizada muda sem ela, com a folga de APARECE_FOLGA. None se a PDFium não a tira."""
+    from PIL import ImageChops, ImageFilter
+
+    l, b, r, t = caixa
+    matriz = c.FS_MATRIX()
+    if r - l < 1 or t - b < 1 or not c.FPDFPageObj_GetMatrix(raw, matriz):
+        return None
+
+    def ver():
+        return page.render(scale=1, crop=(l, b, W - r, H - t), may_draw_forms=False).to_pil().convert("L")
+
+    com = ver()
+    # fora da página, do tamanho de um ponto: a PDFium não a desenha
+    if not c.FPDFPageObj_SetMatrix(raw, c.FS_MATRIX(0, 0, 0, 0, -W, -H)):
+        return None
+    try:
+        sem = ver()
+    finally:
+        c.FPDFPageObj_SetMatrix(raw, matriz)
+    mostra = ImageChops.difference(com, sem).point(lambda v: 255 if v else 0)
+    return l, t, mostra.filter(ImageFilter.MaxFilter(2 * APARECE_FOLGA + 1))
 
 
 def _sobrepoe(a, b):
