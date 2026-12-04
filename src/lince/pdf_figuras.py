@@ -146,11 +146,11 @@ def _dentro(g, linha):
     return g[0] - 1 <= linha[0] <= linha[2] <= g[2] + 1 and g[1] - 1 <= linha[1] and (linha[1] + linha[3]) / 2 <= g[3]
 
 
-def _prosa(corrida, largura, tique):
+def _prosa(corrida, largura, corpo, tique):
     """As linhas de prosa fora do fundo: o trecho de duas linhas ou mais encostadas na mesma margem e na mesma altura
-    (o parágrafo, com o fim curto dele e o título da seção logo acima) que tem uma linha larga fora da nota. A legenda
-    larga sozinha, a escala e as categorias numa fonte menor não são prosa. `corrida`: caixa da linha -> se ela pode
-    ser a linha larga (a nota não). Linear nas linhas da página."""
+    (o parágrafo, com o fim curto dele e o título da seção logo acima), na altura do corpo do texto, que tem uma linha
+    larga fora da nota. A legenda larga, a escala, as categorias e as notas numa fonte menor que o corpo não são
+    prosa. `corrida`: caixa da linha -> se ela pode ser a linha larga (a nota não). Linear nas linhas da página."""
     margens, prosa = [], []
     for x in sorted(corrida, key=lambda x: x[0]):
         if not margens or x[0] - margens[-1][-1][0] > 3:
@@ -165,7 +165,11 @@ def _prosa(corrida, largura, tique):
                 if p[1] - x[3] <= max(x[3] - x[1], p[3] - p[1]) and abs((x[3] - x[1]) - (p[3] - p[1])) <= 1.5:
                     trecho.append(x)
                     continue
-            if len(trecho) >= 2 and any(t[2] - t[0] >= PROSA_LARGURA * largura and corrida[t] for t in trecho):
+            if (
+                len(trecho) >= 2
+                and trecho[0][3] - trecho[0][1] >= PROSA_CORPO * corpo
+                and any(t[2] - t[0] >= PROSA_LARGURA * largura and corrida[t] for t in trecho)
+            ):
                 prosa.extend(trecho)
             trecho = [x]
     return prosa
@@ -180,7 +184,10 @@ def _no_fundo(g, identificacoes, textos, linhas, grupos, tique):
     titulo_no_topo = any((i[1] + i[3]) / 2 > (g[1] + g[3]) / 2 for i in identificacoes)
     fora = [(x, texto) for x, texto in linhas if not _contem(g, x, 1)]
     corrida = {tuple(x): not _NOTA.match(texto) for x, texto in fora}
-    prosa = _prosa(corrida, g[2] - g[0], tique)
+    # a altura do corpo é a da letra mediana da página
+    alturas, metade = sorted((x[3] - x[1], len(texto)) for x, texto in linhas), sum(len(t) for _, t in linhas) / 2
+    corpo = next((h for h, n in alturas if (metade := metade - n) <= 0), 0)
+    prosa = _prosa(corrida, g[2] - g[0], corpo, tique)
     caixa = g
     for identificacao in identificacoes:
         caixa = _uniao(caixa, _ate_fim_do_bloco(identificacao, linhas, g[2] + 12))
@@ -349,6 +356,7 @@ def _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
     return all(minimo >= 250 for minimo, _ in trecho.getextrema())
 
 
+PROSA_CORPO = 0.85  # da altura do corpo do texto: o trecho numa fonte menor (notas, legenda) não é prosa
 PROSA_LARGURA = 0.5  # fração da largura do fundo: a linha fora dele com essa largura é prosa, não rótulo
 FUNDO_AREA_MIN = 0.02  # fração da página: caminho desse tamanho que envolve só texto ou prosa é fundo de layout
 PROSA_DE_MOLDURA_MIN = 8  # linhas de prosa (5 palavras ou mais) dentro de um caminho para ele ser moldura de página

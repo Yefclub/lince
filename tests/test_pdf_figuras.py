@@ -285,7 +285,8 @@ def _fundo_com_titulo(c, x0, y0):
 def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinha(tmp_path):
     """Os boletins do CDC: o título, o gráfico e as notas sobre um fundo preenchido (sem traço), com a prosa logo
     acima e abaixo. A caixa da linha do título passa do topo do fundo; o recorte fica no fundo, sem o fim curto do
-    parágrafo de cima, o cabeçalho corrido (rótulos curtos em fileira) nem o título da seção de baixo."""
+    parágrafo de cima, o cabeçalho corrido (rótulos curtos em fileira) nem o título da seção de baixo; as notas sem
+    prefixo logo abaixo do fundo, numa fonte menor que a da prosa, entram."""
     caminho = tmp_path / "fundo-preenchido.pdf"
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _linhas(
@@ -296,16 +297,21 @@ def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinh
         _linhas(c, x, 548, [texto], tamanho=8)
     _fundo_com_titulo(c, 88, 184)
     _linhas(c, 90, 195, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
+    notas = [
+        "¹ Diferença significativa em relação ao grupo de 20 a 39 anos, com p < 0,05 em cada uma das regiões do país.",
+        "² Inclui só a parte reembolsável do crédito, sem os benefícios pagos em espécie aos domicílios mais pobres.",
+    ]
+    _linhas(c, 90, 177, notas, tamanho=6, passo=7)
     c.setFont("Helvetica-Bold", 11)
-    c.drawString(90, 160, "Summary")
+    c.drawString(90, 150, "Summary")
     _linhas(
-        c, 90, 140, ["Fontes de energia renovável cresceram no período, com mais palavras."] * 2, tamanho=10, passo=14
+        c, 90, 130, ["Fontes de energia renovável cresceram no período, com mais palavras."] * 2, tamanho=10, passo=14
     )
     c.save()
 
     (caixa,) = _desenhos(caminho)
-    assert _cobre(caixa, 100, 533) and _cobre(caixa, 100, 189)
-    assert caixa[3] < 546 and caixa[1] > 170
+    assert _cobre(caixa, 100, 533) and _cobre(caixa, 100, 189) and _cobre(caixa, 300, 171)
+    assert caixa[3] < 546 and caixa[1] > 160
 
 
 def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do_fundo(tmp_path):
@@ -387,7 +393,7 @@ def test_prosa_fora_do_fundo_custa_linear_nas_linhas():
             corrida[(x, k * 11, x + 20, k * 11 + 10)] = False
     inicio = time.perf_counter()
 
-    prosa = _prosa(corrida, 1000, lambda: None)
+    prosa = _prosa(corrida, 1000, 10, lambda: None)
 
     assert time.perf_counter() - inicio < 0.5
     assert len(prosa) == len(corrida)
