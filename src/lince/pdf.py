@@ -128,34 +128,34 @@ PESADA = "conteúdo demais para a análise visual"
 
 
 CAIXAS_OCR_MAX = 20_000  # retângulos de texto por página: uma página de livro escaneado tem uns mil
-CARACTERES_OCR_MAX = 200_000  # caracteres lidos para o texto das caixas: a página de livro tem uns 5 mil
+CARACTERES_OCR_MAX = 100_000  # caracteres percorridos para as caixas e o texto delas: a página de livro tem uns 5 mil
 
 
 def _caixas_de_texto(page, ox, oy):
-    """As caixas da camada de texto, (l, b, r, t, texto). A PDFium monta as caixas na ordem dos caracteres, então uma
-    passada só pelos caracteres dá o texto de cada uma (pedir o texto de cada caixa percorreria a página a cada vez)."""
+    """As caixas da camada de texto, (l, b, r, t, texto), montadas como a PDFium monta as de `FPDFText_GetRect`: os
+    caracteres em ordem, sem os gerados (o espaço e a quebra que ela inventa) e sem os de caixa vazia, e uma caixa nova
+    a cada objeto de texto. Assim cada caixa sai com o texto dela numa passada só pelos caracteres."""
     tp = page.get_textpage()
     try:
-        caixas = [tp.get_rect(k) for k in range(min(tp.count_rects(), CAIXAS_OCR_MAX))]
-        textos = [[] for _ in caixas]
-        n = min(tp.count_chars(), CARACTERES_OCR_MAX)
-        k = 0
-        for j, letra in enumerate(tp.get_text_range(0, n)[:n]):
-            if letra.isspace():
-                if letra == " " and k < len(textos) and textos[k]:
-                    textos[k].append(" ")
+        caixas, caixa, objeto = [], None, None
+        for j in range(min(tp.count_chars(), CARACTERES_OCR_MAX)):
+            letra = chr(c.FPDFText_GetUnicode(tp.raw, j))
+            if c.FPDFText_IsGenerated(tp.raw, j) == 1:
                 continue
             l, b, r, t = tp.get_charbox(j)
-            x, y = (l + r) / 2, (b + t) / 2
-            for m in range(k, min(k + 4, len(caixas))):  # o caractere que não cai em nenhuma caixa perto fica de fora
-                cl, cb, cr, ct = caixas[m]
-                if cl - 1 <= x <= cr + 1 and cb - 1 <= y <= ct + 1:
-                    textos[m].append(letra)
-                    k = m
+            if r - l < 0.01 or t - b < 0.01:
+                if letra.isspace() and caixa:
+                    caixa[4].append(" ")
+                continue
+            atual = ctypes.cast(c.FPDFText_GetTextObject(tp.raw, j), ctypes.c_void_p).value
+            if caixa is None or atual != objeto:
+                if len(caixas) == CAIXAS_OCR_MAX:
                     break
-        return [
-            (l - ox, b - oy, r - ox, t - oy, "".join(s).strip()) for (l, b, r, t), s in zip(caixas, textos, strict=True)
-        ]
+                caixa, objeto = [l, b, r, t, []], atual
+                caixas.append(caixa)
+            caixa[:4] = [min(caixa[0], l), min(caixa[1], b), max(caixa[2], r), max(caixa[3], t)]
+            caixa[4].append(letra)
+        return [(l - ox, b - oy, r - ox, t - oy, "".join(s).strip()) for l, b, r, t, s in caixas]
     finally:
         tp.close()
 
@@ -1830,7 +1830,7 @@ def _detalhes_do_scan(ampliada, box, caixas_ocr, fator, H, tid, i, pasta, tarefa
     """As figuras de uma página escaneada vão também num recorte ampliado, depois da leitura da página inteira, que
     continua com todos os pixels: as caixas da camada de OCR marcam o que é texto, e o traço fora delas é a figura.
     Sem caixas, não há como separar texto de figura: nada é ampliado."""
-    from .cobertura_scan import com_rotulos, figuras_do_scan
+    from .cobertura_scan import detalhes_do_scan
 
     if not caixas_ocr:
         return
@@ -1838,9 +1838,7 @@ def _detalhes_do_scan(ampliada, box, caixas_ocr, fator, H, tid, i, pasta, tarefa
         (l * fator - box[0], (H - t) * fator - box[1], r * fator - box[0], (H - b) * fator - box[1], texto)
         for l, b, r, t, texto in caixas_ocr
     ]
-    figuras = figuras_do_scan(ampliada, [caixa[:4] for caixa in textos], _tique)
-    for k, figura in enumerate(figuras, 1):
-        l, t, r, b = com_rotulos(figura, textos, ampliada.size, fator, _tique)
+    for k, (l, t, r, b) in enumerate(detalhes_do_scan(ampliada, textos, fator, _tique), 1):
         l, t = max(0, l - DETALHE_MARGEM), max(0, t - DETALHE_MARGEM)
         r, b = min(ampliada.width, r + DETALHE_MARGEM), min(ampliada.height, b + DETALHE_MARGEM)
         recorte = ampliada.crop((l, t, r, b))
