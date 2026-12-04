@@ -177,16 +177,30 @@ def test_scan_misto_consumo_da_linha_digital_fica_na_faixa_certa(tmp_path):
         assert r.markdown.strip().endswith(texto)
 
 
-def _scan_com_grafico(arquivo, grafico=True, tabela=False):
+def _scan_com_grafico(arquivo, grafico=True, tabela=False, rotulos=False):
     """Página escaneada (imagem da folha inteira) com a camada invisível de OCR sobre as linhas de texto e, à direita,
     um gráfico pequeno, só traço: eixos e uma curva. `tabela`: as linhas ficam numa tabela riscada (moldura, régua
-    entre as linhas e entre as colunas), com uma linha pontilhada depois de cada texto, como num perfil de poço."""
+    entre as linhas e entre as colunas), com uma linha pontilhada depois de cada texto, como num perfil de poço.
+    `rotulos`: o gráfico ganha os números do eixo, o título do eixo, a legenda "Figure 2." com a linha que a continua e
+    uma linha de prosa logo acima dele, todos na camada de OCR."""
     imagem = Image.new("RGB", (1500, 2400), "white")
     desenho = ImageDraw.Draw(imagem)
     fonte = ImageFont.load_default(size=30)
     linhas = [f"Nível do poço {n} medido em campo no trimestre." for n in range(12)]
+    em_volta = []
+    if rotulos:
+        em_volta = [
+            (630, 1410, "o nível do poço caiu durante todo o trimestre"),
+            (790, 1490, "1.0"),
+            (800, 2080, "-1.0"),
+            (1120, 2130, "x/L"),
+            (700, 2200, "Figure 2. Nível medido no poço do trimestre"),
+            (760, 2240, "com a média de cada semana."),
+        ]
     for n, linha in enumerate(linhas):
         desenho.text((60, 120 + 60 * n), linha, font=fonte, fill="black")
+    for x, y, linha in em_volta:
+        desenho.text((x, y), linha, font=fonte, fill="black")
         if tabela:
             for x in range(800, 1300, 18):
                 desenho.rectangle((x, 145 + 60 * n, x + 5, 150 + 60 * n), fill="black")
@@ -207,6 +221,9 @@ def _scan_com_grafico(arquivo, grafico=True, tabela=False):
     texto.setFont("Helvetica", 10)
     for n, linha in enumerate(linhas):
         texto.setTextOrigin(20, 800 - (120 + 60 * n + 26) / 3)
+        texto.textLine(linha)
+    for x, y, linha in em_volta:
+        texto.setTextOrigin(x / 3, 800 - (y + 26) / 3)
         texto.textLine(linha)
     pdf.drawText(texto)
     pdf.save()
@@ -231,6 +248,59 @@ def test_figura_de_scan_vai_tambem_ampliada_depois_da_pagina(tmp_path):
 
     md = leitor.concluir(plano, {pagina.id: "Texto da página.", detalhe.id: "Gráfico (linha): nível do poço"}).markdown
     assert md.index("Texto da página.") < md.index("Gráfico (linha): nível do poço")
+
+
+def test_detalhe_de_scan_leva_numeros_do_eixo_e_legenda_sem_a_prosa_de_cima(tmp_path):
+    """O texto do OCR fica fora da tinta da figura, mas o recorte ampliado leva o que é dela: o "-1.0" inteiro (sem o
+    sinal, o valor se inverte), o título do eixo e a legenda "Figure 2." com a linha que a continua. A linha de prosa
+    logo acima do gráfico fica de fora."""
+    arquivo = tmp_path / "scan.pdf"
+    _scan_com_grafico(arquivo, rotulos=True)
+
+    pagina, detalhe = Leitor(agrupar=False).preparar(arquivo).tarefas
+
+    l, b, r, t = detalhe.caixa
+    assert l <= 800 / 3 - 2  # o "-1.0", à esquerda do eixo
+    assert b <= 800 - (2240 + 30) / 3  # a linha que continua a legenda
+    assert t < 800 - (1410 + 30) / 3  # sem a prosa de cima
+
+
+def test_rotulos_do_scan_deixam_de_fora_o_cabecalho_corrido_e_o_fim_do_paragrafo_vizinho():
+    """Linha curta perto da figura é rótulo, menos o cabeçalho corrido no alto da página e a última linha de um
+    parágrafo da coluna vizinha ("fim."), que continua a prosa de cima na mesma margem."""
+    from lince.cobertura_scan import com_rotulos
+
+    figura = [400, 200, 1000, 800]
+    textos = [
+        (600, 100, 900, 140, "RELATÓRIO DE CAMPO"),  # o cabeçalho, nos 8% de cima da página
+        (1050, 300, 1900, 340, "o nível do poço caiu durante todo o trimestre"),
+        (1050, 350, 1160, 390, "fim."),
+        (1050, 700, 1180, 740, "Legenda"),  # rótulo ao lado, a 50 px da figura
+    ]
+
+    l, t, r, b = com_rotulos(figura, textos, (2000, 3000), 4, lambda: None)
+
+    assert t > 140 and r >= 1180  # sem o cabeçalho, com o rótulo ao lado
+    assert b < 800 + 40  # nada embaixo
+    textos.remove((1050, 700, 1180, 740, "Legenda"))
+    assert com_rotulos(figura, textos, (2000, 3000), 4, lambda: None)[2] < 1050  # o "fim." não é rótulo
+
+
+def test_rotulos_do_scan_custam_linear_no_teto_de_caixas_do_ocr():
+    """20 mil caixas (o teto por página): legendas candidatas na mesma linha, sem altura, ou uma grade de palavras."""
+    import time
+
+    from lince.cobertura_scan import com_rotulos
+
+    figura = [800, 800, 1600, 1600]
+    casos = [
+        [(x, 1601, x, 1601, "Figure 1. a b c") for x in range(20_000)],
+        [(x * 20, y * 12, x * 20 + 15, y * 12 + 10, "palavra") for x in range(100) for y in range(200)],
+    ]
+    inicio = time.perf_counter()
+    for textos in casos:
+        com_rotulos(figura, textos, (2400, 3200), 4, lambda: None)
+    assert time.perf_counter() - inicio < 2
 
 
 def test_scan_so_de_texto_nao_ganha_detalhe(tmp_path):
