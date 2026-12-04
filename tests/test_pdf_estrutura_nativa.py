@@ -643,7 +643,7 @@ def _graficos_lado_a_lado(caminho, curvo=""):
             c.drawCentredString(x + 15, H - 342, mes)
     px, py = 300, H - 200
     for k, letra in enumerate(curvo):
-        angulo = 30 - 8 * k
+        angulo = 30 - 3 * k
         c.saveState()
         c.translate(px, py)
         c.rotate(angulo)
@@ -752,9 +752,18 @@ def test_desenho_nao_cresce_para_conter_imagem_se_ficaria_ilegivel(tmp_path):
     assert imagem.caixa[0] <= 680 and imagem.caixa[2] >= 880  # a foto inteira
 
 
-def _rotulo(texto, x, y, rotation=0):
+def _rotulo(texto, x, y, negrito=False):
     return SimpleNamespace(
-        text=texto, x=x, y=y, width=6 * len(texto), height=8, font_size=8, is_bold=False, rotation=rotation, font="F"
+        text=texto,
+        x=x,
+        y=y,
+        width=6 * len(texto),
+        height=8,
+        font_size=8,
+        is_bold=negrito,
+        is_italic=False,
+        rotation=0,
+        font="F",
     )
 
 
@@ -811,3 +820,94 @@ def test_frase_que_cita_rotulos_das_figuras_fica_como_estava():
     assert _rotulos_por_figura(md, ROTULOS_DOS_DOIS, DOIS_MAPAS) == (
         "Post Lodge Drive abertos\n\nPost Office Drive\n\nLodge Park"
     )
+
+
+def test_palavra_aceita_pela_ligadura_fica_se_o_rotulo_dela_nao_fecha():
+    """Nada some: "Ofce" vale "Office" do rótulo "Post Office", mas sem "Post" no bloco o rótulo não fecha; a palavra
+    fica, como estava, depois dos parágrafos das figuras."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Post Office", 10, 60), _rotulo("Canyon", 10, 30), _rotulo("Village", 110, 30)]
+
+    md = _rotulos_por_figura("Ofce Canyon Village", rotulos, DOIS_MAPAS)
+
+    assert md == "Canyon\n\nVillage\n\nOfce"
+
+
+def test_palavra_curta_nao_vale_rotulo_sem_ligadura():
+    """Só a ligadura (ff, fi, fl, ffi, ffl) perdida em parte vale o rótulo: "me" não é "mile", e o bloco fica."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Norte", 10, 60), _rotulo("mile", 10, 30), _rotulo("Sul", 110, 60)]
+
+    assert _rotulos_por_figura("Norte me Sul", rotulos, DOIS_MAPAS) == "Norte me Sul"
+
+
+def test_bloco_com_rotulos_de_uma_figura_so_fica_no_lugar():
+    """O título da seção que repete o rótulo de um mapa ("Old Faithful") não é linha que atravessa as figuras: fica
+    onde está, antes da prosa, e só os blocos que misturam os rótulos dos dois mapas são refeitos."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Old Faithful", 10, 60), _rotulo("Lake", 10, 30), _rotulo("Canyon", 110, 60)]
+    rotulos.append(_rotulo("Village", 110, 30))
+    md = "Old Faithful\n\nO parque abre às 8 h.\n\nOld Faithful Canyon\n\nLake Village"
+
+    assert _rotulos_por_figura(md, rotulos, DOIS_MAPAS) == (
+        "Old Faithful\n\nO parque abre às 8 h.\n\nOld Faithful Lake\n\nCanyon Village"
+    )
+
+
+def test_simbolo_negrito_e_hifen_de_fim_de_linha_dos_rotulos_ficam():
+    """O símbolo ("&") e o negrito do rótulo saem no parágrafo da figura, e o hífen de fim de linha ("Cen-" e "ter")
+    sai como o extrator já tinha tirado."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Food", 10, 60, negrito=True), _rotulo("&", 40, 60, negrito=True)]
+    rotulos += [_rotulo("Lodging", 50, 60, negrito=True), _rotulo("Cen-", 110, 60), _rotulo("ter", 110, 50)]
+
+    md = _rotulos_por_figura("**Food & Lodging** Center", rotulos, DOIS_MAPAS)
+
+    assert md == "**Food & Lodging**\n\nCenter"
+
+
+def test_rotulos_girados_empilhados_nao_se_emendam():
+    """Dois rótulos girados a 90°, um sobre o outro com o vão de um espaço, são duas palavras: só os pedaços que se
+    tocam ("So" e "uth" no NPS) formam uma."""
+    from lince.pdf import _rotulos_por_figura
+
+    def girado(texto, x, y, altura):
+        return SimpleNamespace(**{**vars(_rotulo(texto, x, y)), "width": 8, "height": altura, "rotation": 90})
+
+    rotulos = [girado("Receita", 10, 10, 40), girado("Despesa", 10, 52, 40), girado("So", 40, 10, 15)]
+    rotulos += [girado("uth", 40, 25, 20), _rotulo("Park", 110, 60)]
+
+    md = _rotulos_por_figura("Receita Despesa So uth Park", rotulos, DOIS_MAPAS)
+
+    assert "ReceitaDespesa" not in md and "DespesaReceita" not in md
+    assert {"Receita", "Despesa", "South"} <= set(md.split()) and "Park" in md
+
+
+def test_pedacos_girados_se_ligam_ao_mais_proximo():
+    """O "i" dentro da caixa de "Ribe" é o pedaço seguinte dele, e não o "rão" que também encosta: sai "Ribeirão", e
+    não "Riberão" com o "i" solto."""
+    from lince.pdf import _rotulos_por_figura
+
+    def pedaco(texto, x, largura):
+        return SimpleNamespace(**{**vars(_rotulo(texto, x, 10)), "width": largura, "rotation": 1})
+
+    rotulos = [pedaco("Ribe", 10, 24), pedaco("rão", 34, 18), pedaco("i", 30, 5), _rotulo("Park", 110, 60)]
+
+    md = _rotulos_por_figura("Ribe rão i Park", rotulos, DOIS_MAPAS)
+
+    assert md.split("\n\n")[0] == "Ribeirão"
+
+
+def test_pagina_com_figuras_demais_fica_como_o_extrator_deu():
+    """Os pares de figuras crescem com o quadrado: acima de ROTULOS_FIGURAS_MAX, os rótulos ficam como estavam."""
+    from lince.pdf import ROTULOS_FIGURAS_MAX, _rotulos_por_figura
+
+    mapas = [("desenho", (20 * k, 0, 20 * k + 20, 100)) for k in range(ROTULOS_FIGURAS_MAX + 1)]
+    rotulos = [_rotulo("Lago", 2, 60), _rotulo("Mar", 2, 30), _rotulo("Rio", 22, 60), _rotulo("Ilha", 22, 30)]
+
+    assert _rotulos_por_figura("Lago Rio\n\nMar Ilha", rotulos, mapas) == "Lago Rio\n\nMar Ilha"
+    assert _rotulos_por_figura("Lago Rio\n\nMar Ilha", rotulos, mapas[:2]) == "Lago Mar\n\nRio Ilha"

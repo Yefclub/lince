@@ -30,7 +30,6 @@ from .blocos import linhas_com_posicao, normalizar, teto_do_documento
 from .conferencia_visual import potencias
 from .limites import escala
 from .pdf_colunas import _linhas as _linhas_de
-from .pdf_colunas import _texto as _texto_da_linha
 from .pdf_colunas import confundidas as colunas_confundidas
 from .pdf_colunas import fundidas as colunas_fundidas
 from .pdf_colunas import refazer as refazer_colunas
@@ -2509,11 +2508,21 @@ def parte_de_tabela(desenho, tabelas) -> bool:
 # rótulos de figuras conferidos por página: a busca de cada um em cada bloco do Markdown cresce com os dois (o mapa do
 # NPS tem uns 900)
 ROTULOS_MAX = 3_000
-ROTULOS_PARTE = 0.9  # fração das palavras de um bloco que vêm de rótulos de figuras para ele ser refeito com elas
-ROTULOS_VIZINHAS = 0.1  # fração da menor largura que duas figuras lado a lado podem ter em comum
-ROTULOS_VAO = 0.25  # fração do corpo: pedaços de um rótulo girado a até essa distância um do outro são da mesma palavra
+# figuras conferidas por página: os pares lado a lado crescem com o quadrado (o NPS, p. 1, tem 6)
+ROTULOS_FIGURAS_MAX = 60
+# fração das palavras de um bloco que vêm de rótulos de figuras para ele ser refeito com elas: abaixo disso é uma frase
+# que cita rótulos, e não uma linha deles
+ROTULOS_PARTE = 0.9
+# fração da menor largura que duas figuras lado a lado podem ter em comum: o mapa regional sobre o canto do mapa do
+# parque (NPS, p. 2) tem 37 %; os mapas de detalhe, encostados, nada
+ROTULOS_VIZINHAS = 0.1
+# fração do corpo: pedaços de um rótulo girado a até essa distância um do outro são da mesma palavra. As letras de uma
+# palavra se tocam ou se sobrepõem; o espaço tem uns 0,28 do corpo, e a caixa girada o encurta para uns 0,2
+ROTULOS_VAO = 0.05
 # pedaços girados emendados, no máximo, por página: cada um é comparado com todos os outros
 ROTULOS_GIRADOS_MAX = 600
+# as ligaduras que o extrator perde em parte ("Oﬃce" sai "Ofce"), das mais longas para as mais curtas
+LIGADURAS = ("ffi", "ffl", "ff", "fi", "fl")
 
 
 def _lado_a_lado(a, b) -> bool:
@@ -2528,7 +2537,7 @@ def _cadeias(itens):
     """Os itens com os pedaços de cada rótulo girado emendados num item só, cada um com os pedaços de que veio. O nome
     do rio ao longo do curso (no NPS) vem em pedaços de uma ou mais letras ("So" e "uth"), cada um com o seu ângulo.
     O pedaço seguinte é o da mesma fonte, girado também, que começa a até ROTULOS_VAO do corpo do anterior e fica à
-    frente dele na direção do texto."""
+    frente dele na direção do texto; os pares mais próximos se ligam primeiro."""
     girados = [x for x in itens if x.rotation]
     if len(girados) > ROTULOS_GIRADOS_MAX:
         girados = []
@@ -2536,20 +2545,21 @@ def _cadeias(itens):
     def vao(a, b):
         return max(0, b.x - (a.x + a.width), a.x - (b.x + b.width), b.y - (a.y + a.height), a.y - (b.y + b.height))
 
-    seguinte, anterior = {}, set()
+    pares = []
     for a in girados:
+        _tique()
         dx, dy = math.cos(math.radians(a.rotation)), math.sin(math.radians(a.rotation))
-        perto = [
-            b
-            for b in girados
-            if b is not a
-            and id(b) not in anterior
-            and b.font == a.font
-            and vao(a, b) <= ROTULOS_VAO * a.font_size
-            and (b.x + b.width / 2 - a.x - a.width / 2) * dx + (b.y + b.height / 2 - a.y - a.height / 2) * dy > 0
-        ]
-        if perto:
-            b = min(perto, key=lambda b: (vao(a, b), abs(b.x - a.x) + abs(b.y - a.y)))
+        for b in girados:
+            if (
+                b is not a
+                and b.font == a.font
+                and (v := vao(a, b)) <= ROTULOS_VAO * a.font_size
+                and (b.x + b.width / 2 - a.x - a.width / 2) * dx + (b.y + b.height / 2 - a.y - a.height / 2) * dy > 0
+            ):
+                pares.append((v, abs(b.x - a.x) + abs(b.y - a.y), a, b))
+    seguinte, anterior = {}, set()
+    for _, _, a, b in sorted(pares, key=lambda p: p[:2]):
+        if id(a) not in seguinte and id(b) not in anterior:
             seguinte[id(a)] = b
             anterior.add(id(b))
     cadeias, usados = [], set()
@@ -2571,31 +2581,60 @@ def _cadeias(itens):
                 height=max(p.y + p.height for p in cadeia) - y0,
                 font_size=x.font_size,
                 is_bold=x.is_bold,
+                is_italic=x.is_italic,
             )
             cadeias.append((emendado, cadeia))
     return [(x, [x]) for x in itens if id(x) not in usados] + cadeias
 
 
+def _sem_marcacao(texto) -> str:
+    return re.sub(r"</?\w+>|\*+", " ", texto)
+
+
 def _palavras(texto) -> list[str]:
-    return [p for w in re.findall(r"\w+", re.sub(r"</?\w+>", " ", texto)) if (p := normalizar(w))]
+    """As palavras do texto, normalizadas; o símbolo sozinho ("&", "→") também conta como palavra."""
+    return [w for t in _sem_marcacao(texto).split() for w in ([normalizar(p) for p in re.findall(r"\w+", t)] or [t])]
 
 
-def _sem_ligadura(palavra) -> str:
-    """A palavra sem f, i e l, as letras das ligaduras que o extrator perde em parte ("Oﬃce" sai "Ofce")."""
-    return re.sub("[fil]", "", palavra)
+def _variantes_de_ligadura(palavra):
+    """A palavra como o extrator a dá quando perde parte de uma ligadura dela: "office" sai "ofce", "oce", "ofice"..."""
+    variantes = set()
+    for lig in LIGADURAS:
+        for m in re.finditer(lig, palavra):
+            for n in range(1, len(lig)):
+                for fica in itertools.combinations(range(len(lig)), len(lig) - n):
+                    variantes.add(palavra[: m.start()] + "".join(lig[k] for k in fica) + palavra[m.end() :])
+    variantes.discard(palavra)
+    return variantes
+
+
+def _formatado(itens) -> str:
+    """O texto dos itens, na ordem, com o negrito e o itálico de cada um (os seguidos do mesmo estilo juntos)."""
+    partes = []
+    for x in itens:
+        marca = ("**" if x.is_bold else "") + ("*" if getattr(x, "is_italic", False) else "")
+        partes.append((marca, " ".join(x.text.split())))
+    juntas = []
+    for marca, t in partes:
+        if juntas and juntas[-1][0] == marca:
+            juntas[-1][1].append(t)
+        else:
+            juntas.append((marca, [t]))
+    return " ".join(f"{m}{' '.join(ts)}{m[::-1]}" for m, ts in juntas)
 
 
 def _rotulos_por_figura(md, itens, regioes):
     """Os rótulos de figuras lado a lado agrupados por figura (os mapas de detalhe do NPS, p. 1). O extrator lê a página
     por linhas, e a linha que atravessa as figuras junta os rótulos delas ("Mammoth Hot Springs 1902 m Old Faithful
-    2245 m Canyon Village"). Os blocos do Markdown feitos de palavras dos rótulos de um grupo de figuras lado a lado
-    (pelo menos ROTULOS_PARTE delas) viram, no lugar do primeiro, um parágrafo por figura, refeito das palavras
-    posicionadas: os rótulos dela na ordem das linhas, e as figuras da esquerda para a direita. A palavra do bloco vale
-    pela do rótulo quando é a mesma, quando o extrator perdeu parte da ligadura ("Ofce") ou quando emendou duas
-    ("DrivePark"); o rótulo girado sai emendado ("South", e não "So uth"). Nada some: as palavras que não fecham um
-    rótulo inteiro (o pedaço "Dri v" de um rótulo girado) ficam num parágrafo depois, na ordem em que estavam."""
+    2245 m Canyon Village"). Os blocos do Markdown que misturam os rótulos de duas ou mais figuras de um grupo lado a
+    lado, e são feitos deles (pelo menos ROTULOS_PARTE das palavras), viram, no lugar do primeiro, um parágrafo por
+    figura, refeito das palavras posicionadas: os rótulos dela na ordem das linhas, e as figuras da esquerda para a
+    direita. O bloco com os rótulos de uma figura só fica onde está. A palavra do bloco vale pela do rótulo quando é a
+    mesma, quando o extrator perdeu parte de uma ligadura dela ("Ofce") ou quando emendou duas ("DrivePark"); o rótulo
+    girado sai emendado ("South", e não "So uth"). Nada some: a palavra do bloco que não fecha um rótulo posto num
+    parágrafo fica, como estava, num parágrafo depois deles."""
     figuras = [g for tp, g in regioes if tp in ("desenho", "imagem")]
-    if len(figuras) < 2 or not md.strip():
+    if not 2 <= len(figuras) <= ROTULOS_FIGURAS_MAX or not md.strip():
         return md
     # os grupos de figuras lado a lado (os cinco mapas de detalhe na faixa de cima)
     grupo = list(range(len(figuras)))
@@ -2620,13 +2659,12 @@ def _rotulos_por_figura(md, itens, regioes):
         k = min(dentro, key=lambda k: _area(figuras[k]), default=None)
         return k if k is not None and len(grupos[raiz(k)]) > 1 else None
 
-    candidatos = [
-        x
-        for x in itens
-        if x.text.strip() and not x.text.startswith("[Image:") and x.width > 0 and da_figura(x) is not None
-    ]
-    if not candidatos or len(candidatos) > ROTULOS_MAX:
-        return md
+    candidatos = []
+    for x in itens:
+        if x.text.strip() and not x.text.startswith("[Image:") and x.width > 0 and da_figura(x) is not None:
+            candidatos.append(x)
+            if len(candidatos) > ROTULOS_MAX:
+                return md
     rotulos = defaultdict(list)  # grupo: (palavras do item, figura dele, item)
     # o rótulo girado entra emendado, mas com as palavras dos pedaços: são elas que o extrator dá ("D rive")
     for x, pedacos in _cadeias(candidatos):
@@ -2635,60 +2673,73 @@ def _rotulos_por_figura(md, itens, regioes):
     blocos = md.split("\n\n")
     trocas = {}
     for dele in rotulos.values():
+        _tique()
         todas = sum((ws for ws, _, _ in dele), Counter())
-        sem_ligadura = defaultdict(list)
+        da_ligadura = defaultdict(list)
         for w in todas:
-            sem_ligadura[_sem_ligadura(w)].append(w)
+            for v in _variantes_de_ligadura(w):
+                da_ligadura[v].append(w)
+        de_cada = defaultdict(Counter)  # figura: as palavras dos rótulos dela
+        for ws, k, _ in dele:
+            de_cada[k] += ws
 
-        def das_figuras(texto, todas=todas, sem_ligadura=sem_ligadura):
-            """(as palavras dos rótulos que o texto tem, uma vez cada; as palavras dele que não são de rótulo)."""
-            sobra, achadas, fora = Counter(todas), Counter(), []
+        def das_figuras(texto, todas=todas, da_ligadura=da_ligadura):
+            """Cada palavra do texto, na ordem: (o índice do trecho entre espaços dela, o trecho, as palavras dos
+            rótulos que ela vale; vazio se não é de rótulo)."""
+            sobra, vale = Counter(todas), []
+            for i, t in enumerate(_sem_marcacao(texto).split()):
+                for w in _palavras(t):
+                    if sobra[w] > 0:
+                        lidas = [w]
+                    elif v := next((v for v in da_ligadura.get(w, ()) if sobra[v] > 0), None):
+                        lidas = [v]
+                    else:
+                        a, b = next(
+                            ((w[:n], w[n:]) for n in range(1, len(w)) if sobra[w[:n]] and sobra[w[n:]]), ("",) * 2
+                        )
+                        lidas = [a, b] if a and (a != b or sobra[a] >= 2) else []
+                    sobra -= Counter(lidas)
+                    vale.append((i, t, lidas))
+            return vale
 
-            def tira(w):
-                if sobra[w] > 0:
-                    sobra[w] -= 1
-                    achadas[w] += 1
-                    return True
-                return False
-
-            for w in _palavras(texto):
-                if tira(w) or any(tira(v) for v in sem_ligadura.get(_sem_ligadura(w), ())):
-                    continue
-                a, b = next(((w[:n], w[n:]) for n in range(1, len(w)) if sobra[w[:n]] and sobra[w[n:]]), ("", ""))
-                if a and (a != b or sobra[a] >= 2):
-                    tira(a)
-                    tira(b)
-                else:
-                    fora.append(w)
-            return achadas, fora
-
-        def de_rotulos(bloco, das_figuras=das_figuras):
+        def misturado(bloco, das_figuras=das_figuras, de_cada=de_cada):
+            """O bloco é feito de rótulos e mistura os de duas ou mais figuras."""
             if bloco.lstrip().startswith(("|", "{{", "<!--", ">", "#")):
                 return False
-            achadas, fora = das_figuras(bloco)
-            return achadas and len(fora) <= (1 - ROTULOS_PARTE) * (len(fora) + sum(achadas.values()))
+            vale = das_figuras(bloco)
+            achadas = Counter(w for _, _, lidas in vale for w in lidas)
+            fora = sum(not lidas for _, _, lidas in vale)
+            if not achadas or fora > (1 - ROTULOS_PARTE) * len(vale):
+                return False
+            return not any(achadas <= ws for ws in de_cada.values())
 
-        deles = [k for k, bloco in enumerate(blocos) if k not in trocas and de_rotulos(bloco)]
+        deles = [k for k, bloco in enumerate(blocos) if k not in trocas and misturado(bloco)]
         if not deles:
             continue
         texto = "\n\n".join(blocos[k] for k in deles)
-        falta, fora = das_figuras(texto)
-        por_figura = {}
+        vale = das_figuras(texto)
+        falta = Counter(w for _, _, lidas in vale for w in lidas)
+        por_figura, postas = {}, Counter()
         for ws, k, x in sorted(dele, key=lambda r: (-r[2].y, r[2].x)):
             if ws <= falta:
                 falta -= ws
+                postas += ws
                 por_figura.setdefault(k, []).append(x)
         if len(por_figura) < 2:
             continue
         ordem = sorted(por_figura, key=lambda k: figuras[k][0])  # lado a lado: da esquerda para a direita
-        novos = [" ".join(_texto_da_linha(ln["itens"]) for ln in _linhas_de(por_figura[k])) for k in ordem]
-        # o que não fechou um rótulo inteiro, na ordem do texto (as palavras de um rótulo partido entre as linhas)
-        resto, sobras = Counter(fora) + falta, []
-        for w in re.findall(r"\w+", re.sub(r"</?\w+>", " ", texto)):
-            if resto[p := normalizar(w)] > 0:
-                resto[p] -= 1
-                sobras.append(w)
-        trocas[deles[0]] = novos + ([" ".join(sobras)] if sobras else [])
+        novos = [desifenizar(_formatado([x for ln in _linhas_de(por_figura[k]) for x in ln["itens"]])) for k in ordem]
+        # a palavra do texto que não fechou um rótulo posto fica como estava, na ordem do texto (a de fora dos rótulos,
+        # os pedaços de um rótulo partido entre linhas, o símbolo)
+        sobras, anterior = [], None
+        for i, t, lidas in vale:
+            if lidas and Counter(lidas) <= postas:
+                postas -= Counter(lidas)
+            elif i != anterior:
+                sobras.append(t)
+                anterior = i
+        novos += [" ".join(sobras)] if sobras else []
+        trocas[deles[0]] = novos
         trocas.update({k: [] for k in deles[1:]})
     if not trocas:
         return md
