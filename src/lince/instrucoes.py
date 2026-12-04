@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 PROMPT_PADRAO = files("lince").joinpath("prompts/leitura.md").read_text(encoding="utf-8")
-VERSAO_PROMPT = "leitura-v12"
+VERSAO_PROMPT = "leitura-v13"
 
 MODOS = {
     "pagina": "Página inteira de documento: transcreva tudo, na ordem de leitura.",
@@ -21,6 +21,12 @@ MODOS = {
         " numeração e o texto que estiver junto. O texto nativo abaixo traz os símbolos, mas embaralhados."
     ),
 }
+
+# A nota que o recorte chama com número sobrescrito fica fora dele, quase sempre no rodapé da página.
+NOTAS = (
+    "NOTAS da página que o recorte{} chama pelo número sobrescrito, fora da imagem: escreva cada uma no fim da"
+    " leitura, como nota, com o número da chamada:"
+)
 
 # O título da seção fica fora do recorte quando há prosa entre ele e o desenho.
 TITULO = (
@@ -40,6 +46,8 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
         for it in t["itens"]:
             if it.get("titulo"):
                 out += "\n\n" + TITULO.format(f" {it['n']}") + f"\n<<<\n{it['titulo']}\n>>>"
+            if it.get("notas"):
+                out += "\n\n" + NOTAS.format(f" {it['n']}") + "\n<<<\n" + "\n".join(it["notas"]) + "\n>>>"
             if it.get("ancora"):
                 out += f"\n\nTEXTO NATIVO do recorte {it['n']}:\n<<<\n{it['ancora']}\n>>>"
         return out
@@ -58,6 +66,8 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
         )
     if t.get("titulo"):
         out += f"\n\n{TITULO.format('')}\n<<<\n{t['titulo']}\n>>>"
+    if t.get("notas"):
+        out += f"\n\n{NOTAS.format('')}\n<<<\n" + "\n".join(t["notas"]) + "\n>>>"
     if t.get("texto_fica"):
         out += (
             "\n\nO texto nativo abaixo está por cima da imagem e já fica no documento, fora desta leitura: não o"

@@ -415,3 +415,33 @@ def test_linha_em_letra_menor_logo_abaixo_nao_se_junta(tmp_path):
     md = lince.ler(p).markdown
 
     assert "segundo trimestre\n\nFonte: IBGE" in md
+
+
+def test_linha_do_rodape_vai_para_o_fim_da_pagina(tmp_path, monkeypatch):
+    """PNAD: o extrator lia a nota do canto esquerdo do rodapé com a coluna da esquerda, e ela caía no meio do texto
+    da coluna da direita. A linha da borda de baixo vem no fim da página, na ordem dela."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(595, 842))
+    c.setFont("Helvetica", 10)
+    for k in range(6):
+        c.drawString(40, 700 - 13 * k, f"linha {k + 1} da coluna da esquerda")
+        c.drawString(320, 700 - 13 * k, f"linha {k + 1} da coluna da direita")
+    c.setFont("Helvetica", 7)
+    c.drawString(40, 22, "1) IPCA médio dos trimestres.")
+    c.drawString(380, 22, "Divulgação: sexta-feira, 14 de novembro de 2025")
+    c.save()
+    esquerda = " ".join(f"linha {k + 1} da coluna da esquerda" for k in range(6))
+    direita = " ".join(f"linha {k + 1} da coluna da direita" for k in range(6))
+    _extracao(
+        monkeypatch,
+        lambda i: (
+            f"{esquerda}\n\n1) IPCA médio dos trimestres.\n\n{direita}\n\n"
+            "Divulgação: sexta-feira, 14 de novembro de 2025"
+        ),
+    )
+
+    md = lince.ler(p).markdown
+
+    assert md.rstrip().endswith(
+        f"{direita}\n\n1) IPCA médio dos trimestres.\n\nDivulgação: sexta-feira, 14 de novembro de 2025"
+    )

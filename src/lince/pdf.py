@@ -1284,6 +1284,32 @@ def _bordas_soltas(md, itens, H):
     return md
 
 
+def _rodape_no_fim(md, itens, H):
+    """A linha da borda de baixo da página vem no fim do texto dela. O extrator lê o canto esquerdo do rodapé com a
+    coluna da esquerda, e a nota do rodapé ("1) IPCA médio dos trimestres.", na PNAD) caía no meio do texto da coluna
+    da direita. Cada pedaço da linha que é um bloco próprio vai para o fim, na ordem da linha."""
+    textos = [x for x in itens if x.text.strip() and not x.text.startswith("[Image:") and not x.rotation]
+    if len(textos) < 4:
+        return md
+    y = min(x.y for x in textos)
+    if y >= BORDA * H:
+        return md
+    linha = sorted((x for x in textos if abs(x.y - y) <= 2), key=lambda x: x.x)
+    outras = [x.y - y for x in textos if x.y - y > 2]
+    if not outras or min(outras) < 2.5 * max(x.height for x in linha):
+        return md  # a última linha de um texto de espaçamento regular é corpo
+    blocos = md.split("\n\n")
+    texto = [re.sub(r"^#{1,6}[ \t]+|\*\*", "", b.strip()) for b in blocos]
+    fim = []
+    for pedaco in (" ".join(x.text.split()) for x in linha):
+        achados = [k for k, b in enumerate(texto) if b == pedaco and k not in fim]
+        if len(achados) == 1:
+            fim.append(achados[0])
+    if not fim or fim == list(range(len(blocos) - len(fim), len(blocos))):
+        return md
+    return "\n\n".join([b for k, b in enumerate(blocos) if k not in fim] + [blocos[k] for k in fim])
+
+
 def _texto_das_celulas(doc, i, caixas):
     # O item do extrator às vezes abrange vários meses. Lê os caracteres entre os filetes do cabeçalho.
     with PDFIUM:
@@ -1374,7 +1400,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 refeito = refazer_em_colunas(md, itens_pg, W, _tique)
             if refeito:
                 md = refeito
-    md = _bordas_soltas(md, itens_pg, H)
+    md = _rodape_no_fim(_bordas_soltas(md, itens_pg, H), itens_pg, H)
     if posicionadas:
         md = _paragrafos_partidos(md, posicionadas)
     dens = densidade_matematica(md)
@@ -1809,6 +1835,8 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 l, b, r, t = cx
                 m = 0 if id(cx) in recortes_exatos else 6
                 visivel = [max(0, l - m), max(0, b - m), min(W, r + m), min(H, t + m)]
+                if m:
+                    visivel = _sem_bordas_vizinhas(visivel, cx, objs)
                 if tipo == "desenho" and m:
                     # A margem do recorte não deve cortar a última linha de uma seção vizinha.
                     for x in itens:
@@ -1866,6 +1894,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                 titulo = (
                     _titulo_acima(itens, cx, [o for _, o in regioes if o is not cx], H) if tipo == "desenho" else ""
                 )
+                notas = _notas_chamadas(ancora, itens, cx) if tipo in ("desenho", "imagem") else []
                 # o título da seção, a qualquer distância: desempata a âncora quando parágrafos terminam igual
                 secao = _titulo_acima(itens, cx, [], H, secao=True)
                 # A legenda digital sobre uma foto de fundo é texto da página: fica no documento, e a leitura traz só
@@ -1883,6 +1912,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "pagina": i,
                         "caixa": visivel,
                         **({"titulo": titulo} if titulo else {}),
+                        **({"notas": notas} if notas else {}),
                         **({"vista_inteira": True} if id(cx) in vista_inteira else {}),
                         **({"texto_fica": True} if texto_fica and ancora.strip() else {}),
                     }
@@ -2011,6 +2041,67 @@ def _titulo_acima(itens, caixa, outras, H, secao=False):
         if achado := procurar(linhas, coluna):
             return achado
     return ""
+
+
+_SOBRESCRITOS = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+NOTA_MAX = 300  # caracteres da linha de uma nota de rodapé; acima disso é um parágrafo que começa com número
+
+
+def _notas_chamadas(ancora, itens, caixa):
+    """As notas da página que o recorte chama com um número sobrescrito ("IPCA¹" na legenda do gráfico da PNAD): as
+    linhas abaixo dele que começam com o número ("1) IPCA médio dos trimestres.", "1.", "¹"). A nota fica fora do
+    recorte, quase sempre no rodapé, e a leitura não a veria."""
+    chamadas = {str(_SOBRESCRITOS.index(ch)) for ch in ancora if ch in _SOBRESCRITOS}
+    if not chamadas:
+        return []
+    l, b, r, t = caixa
+    notas = []
+    for x in sorted(itens, key=lambda x: (-x.y, x.x)):
+        texto = " ".join(x.text.split())
+        if x.y >= b or len(texto) > NOTA_MAX:
+            continue
+        if not (m := re.match(rf"([{_SOBRESCRITOS}]+|\d{{1,2}}[).])\s*[^\W\d_]", texto)):
+            continue
+        numero = "".join(str(_SOBRESCRITOS.index(ch)) if ch in _SOBRESCRITOS else ch for ch in m[1].rstrip(")."))
+        if numero in chamadas and texto not in notas:
+            notas.append(texto)
+    return notas
+
+
+# pontos de margem que sobram do lado em que a borda de um quadro vizinho cai na margem do recorte: o antisserrilhado
+# do conteúdo. A caixa da PDFium de um caminho com traço inclui a espessura dele, sem dizer qual: a margem encolhe em
+# vez de parar na borda
+BORDA_FOLGA = 0.5
+
+
+def _sem_bordas_vizinhas(visivel, caixa, objs):
+    """A margem do recorte sem a borda de um quadro em volta: o caminho que atravessa a região de um lado ao outro,
+    continua além do recorte e tem uma borda dentro da margem (a moldura da coluna, a barra lateral colada no gráfico
+    da PNAD) faz a margem daquele lado encolher a BORDA_FOLGA. O que está dentro de `caixa` continua inteiro, e o fio
+    da moldura da própria figura, que não passa do recorte, também."""
+    l, b, r, t = caixa
+    x0, y0, x1, y1 = visivel
+    esquerda, baixo, direita, cima = (
+        max(x0, l - BORDA_FOLGA),
+        max(y0, b - BORDA_FOLGA),
+        min(x1, r + BORDA_FOLGA),
+        min(y1, t + BORDA_FOLGA),
+    )
+    for tipo, (pl, pb, pr, pt) in objs:
+        if tipo != c.FPDF_PAGEOBJ_PATH:
+            continue
+        # de cima a baixo, e além: as bordas da esquerda e da direita dele contam
+        if pb <= b and pt >= t and (pb < visivel[1] or pt > visivel[3]):
+            if any(visivel[0] <= borda < l for borda in (pl, pr)):
+                x0 = esquerda
+            if any(r < borda <= visivel[2] for borda in (pl, pr)):
+                x1 = direita
+        if pl <= l and pr >= r and (pl < visivel[0] or pr > visivel[2]):  # de um lado ao outro, e além
+            if any(visivel[1] <= borda < b for borda in (pb, pt)):
+                y0 = baixo
+            if any(t < borda <= visivel[3] for borda in (pb, pt)):
+                y1 = cima
+    return [x0, y0, x1, y1]
 
 
 # Foto de página inteira dividida entre ilustração e texto (a ficha do Webb, p. 2): a faixa sem texto nativo e a faixa

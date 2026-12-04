@@ -983,3 +983,44 @@ def test_foto_sob_o_texto_nativo_tem_leitura_so_do_que_falta(tmp_path):
     assert "Linha 1 da prosa da ficha — no fundo" not in md and md.count("Linha 1 da prosa da ficha, no fundo.") == 1
     # a leitura que só repete o texto fica como veio: tirá-la toda a faria parecer não lida
     assert "pendente" not in so_repete and "Linha 1 da prosa da ficha — no fundo" in so_repete
+
+
+def test_recorte_nao_leva_a_borda_do_quadro_vizinho(tmp_path):
+    """PNAD: o gráfico encosta na moldura da coluna; a margem do recorte levava uma lasca dela (e da barra lateral
+    atrás) dos dois lados. A borda que atravessa o recorte e continua além dele fica fora; o fio da própria figura,
+    que não passa do recorte, fica."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    c.setStrokeColorRGB(0.3, 0.6, 0.4)
+    c.setLineWidth(1.5)
+    c.roundRect(157, 40, 307, 700, 8)  # a moldura da coluna: 2 pt do gráfico de cada lado
+    for y in (720, 400, 200):  # a prosa da coluna, dentro da moldura
+        _linhas(c, 165, y, [linha[:60] for linha in CORPO * 2], 8, 11)
+    c.setStrokeColorRGB(0, 0, 0)
+    c.setLineWidth(0.5)
+    c.line(158, 614, 462, 614)  # o fio da própria figura, logo acima dela
+    _grafico(c, 160, 440, "Rendimento médio real")
+    c.save()
+
+    (tarefa,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"]
+
+    l, b, r, t = tarefa.caixa
+    assert 157.75 < l <= 160 and 460 <= r < 463.25  # sem as linhas da moldura, de 1,5 pt
+    assert t > 614.25  # com o fio de cima
+
+
+def test_grafico_leva_a_nota_de_rodape_que_ele_chama(tmp_path):
+    """PNAD: a legenda do gráfico chama "IPCA¹", e a nota "1) IPCA médio dos trimestres." está no rodapé da página,
+    fora do recorte. A leitura recebe a nota chamada, e só ela."""
+    p = tmp_path / "boletim.pdf"
+    c = canvas.Canvas(str(p), pagesize=(612, 792))
+    _linhas(c, 160, 690, CORPO, 8)
+    _grafico(c, 160, 440, "Rendimento médio real e IPCA¹")
+    _linhas(c, 160, 400, CORPO, 8)
+    _linhas(c, 40, 30, ["1) IPCA médio dos trimestres.", "2) Pessoas de 14 anos ou mais de idade."], 7, 9)
+    c.save()
+
+    (tarefa,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "desenho"]
+
+    assert "chama pelo número sobrescrito" in tarefa.instrucao
+    assert "<<<\n1) IPCA médio dos trimestres.\n>>>" in tarefa.instrucao
