@@ -16,12 +16,13 @@ repete o nome de um mapa) fica no lugar dele.
 As palavras posicionadas também corrigem o que o extrator estraga:
 - a ligadura perdida em parte volta ("Ofce" sai "Office"); só vale a falta de letras de uma ligadura (ff, fi, fl,
   ffi, ffl), e "me" não vira "mile";
-- os rótulos vizinhos colados se separam ("DrivePark" sai "Drive" e "Park").
+- os rótulos vizinhos colados se separam ("DrivePark" sai "Drive" e "Park");
+- o rótulo partido no hífen entre duas linhas sai inteiro ("Tower-Roosevelt").
 
 Nada some: a palavra do bloco que não fecha um rótulo posto num parágrafo, inclusive o símbolo ("&"), fica como estava
 num parágrafo depois dos das figuras. Quando a palavra tem pontuação no meio ("0.5") e só parte dela foi posta, ela fica
 inteira, mesmo repetindo a parte posta. E se ainda faltar algum caractere do bloco (a vírgula de "Lodge,", que o
-rótulo não tem), os rótulos daquele grupo ficam como o extrator deu. Figuras são vizinhas quando estão na mesma faixa
+rótulo não tem, ou um hífen), os rótulos daquele grupo ficam como o extrator deu. Figuras são vizinhas quando estão na mesma faixa
 da página e têm no máximo 10 % da menor largura em comum. Assim, o mapa regional que passa sobre o canto do mapa do
 parque, na p. 2 do NPS, não entra no grupo, e o texto dos dois fica como antes. A página com mais de 60 figuras fica
 como o extrator deu.

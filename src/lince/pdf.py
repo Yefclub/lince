@@ -2533,9 +2533,15 @@ def _sem_marcacao(texto) -> str:
     return re.sub(r"</?\w+>|\*+", " ", texto)
 
 
+def _sem_hifen_solto(texto) -> str:
+    """O hífen de fim de linha do rótulo partido em duas linhas: "Cen- ter" sai "Center" (como o extrator já dava) e
+    "Tower- Roosevelt" sai "Tower-Roosevelt"."""
+    return re.sub(r"(\w)- (?=[A-ZÀ-Þ])", r"\1-", desifenizar(texto))
+
+
 def _caracteres(texto) -> Counter:
-    """Os caracteres do texto, sem espaço, marcação e hífen de fim de linha, para conferir que nada some."""
-    return Counter(re.sub(r"\s|-", "", unicodedata.normalize("NFKC", _sem_marcacao(texto)).casefold()))
+    """Os caracteres do texto, sem espaço e marcação, para conferir que nada some."""
+    return Counter(re.sub(r"\s", "", unicodedata.normalize("NFKC", _sem_marcacao(texto)).casefold()))
 
 
 def _palavras(texto) -> list[str]:
@@ -2647,12 +2653,14 @@ def _rotulos_por_figura(md, itens, regioes):
                             ((w[:n], w[n:]) for n in range(1, len(w)) if sobra[w[:n]] and sobra[w[n:]]), ("",) * 2
                         )
                         lidas = [a, b] if a and (a != b or sobra[a] >= 2) else []
-                    sobra -= Counter(lidas)
+                    for v in lidas:
+                        sobra[v] -= 1
                     vale.append((i, t, lidas))
             return vale
 
         def misturado(bloco, das_figuras=das_figuras, de_cada=de_cada):
             """O bloco é feito de rótulos e mistura os de duas ou mais figuras."""
+            _tique()
             if bloco.lstrip().startswith(("|", "{{", "<!--", ">", "#")):
                 return False
             vale = das_figuras(bloco)
@@ -2676,7 +2684,9 @@ def _rotulos_por_figura(md, itens, regioes):
         if len(por_figura) < 2:
             continue
         ordem = sorted(por_figura, key=lambda k: figuras[k][0])  # lado a lado: da esquerda para a direita
-        novos = [desifenizar(_formatado([x for ln in _linhas_de(por_figura[k]) for x in ln["itens"]])) for k in ordem]
+        novos = [
+            _sem_hifen_solto(_formatado([x for ln in _linhas_de(por_figura[k]) for x in ln["itens"]])) for k in ordem
+        ]
         # o que não fechou um rótulo posto fica como estava, na ordem do texto: o trecho de fora dos rótulos, o pedaço
         # de um rótulo partido entre linhas, a metade de uma palavra colada cujo rótulo não fechou ("Park" de
         # "DrivePark")

@@ -914,3 +914,35 @@ def test_parte_de_palavra_com_hifen_que_nao_e_rotulo_fica():
     md = _rotulos_por_figura("Ala-Zz Lodge Canyon Rio Mar Sol Céu Lua Paz Luz", rotulos, DOIS_MAPAS)
 
     assert md == "Ala Canyon Rio Sol Lua\n\nLodge Mar Céu Paz Luz\n\nAla-Zz"
+
+
+def test_hifen_de_item_proprio_que_some_deixa_os_rotulos_como_estavam():
+    """Nada some: o "-" de "Ala-Mar" é um item próprio e não fecha como rótulo; sem ele o texto perderia o hífen, e o
+    grupo fica como o extrator deu."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Ala", 10, 60), _rotulo("-", 30, 60), _rotulo("Mar", 40, 60), _rotulo("Canyon", 110, 60)]
+
+    assert _rotulos_por_figura("Ala-Mar Canyon", rotulos, DOIS_MAPAS) == "Ala-Mar Canyon"
+
+
+def test_rotulo_com_hifen_partido_entre_linhas_sai_emendado():
+    """O rótulo partido no hífen entre duas linhas ("Tower-" e "Roosevelt") sai inteiro, como o extrator dava."""
+    from lince.pdf import _rotulos_por_figura
+
+    rotulos = [_rotulo("Tower-", 10, 60), _rotulo("Roosevelt", 10, 45), _rotulo("Lake", 110, 60)]
+
+    assert _rotulos_por_figura("Tower-Roosevelt Lake", rotulos, DOIS_MAPAS) == "Tower-Roosevelt\n\nLake"
+
+
+def test_prazo_da_pagina_interrompe_a_busca_de_rotulos_em_cada_bloco(monkeypatch):
+    """A busca dos rótulos em cada bloco do Markdown cresce com os dois: o prazo da página é conferido a cada bloco."""
+    from lince import pdf
+
+    chamadas = []
+    monkeypatch.setattr(pdf, "_tique", lambda: chamadas.append(1))
+    md = "\n\n".join(f"Parágrafo {k} de prosa sem rótulo nenhum." for k in range(50))
+
+    pdf._rotulos_por_figura(md, ROTULOS_DOS_DOIS, DOIS_MAPAS)
+
+    assert len(chamadas) >= 50
