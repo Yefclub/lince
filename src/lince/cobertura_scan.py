@@ -2,7 +2,7 @@
 
 import math
 import re
-from itertools import groupby
+from itertools import groupby, islice, pairwise
 from statistics import median
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -196,6 +196,244 @@ def figuras_do_scan(imagem, textos, tique):
         ):
             figuras.append(caixa)
     return [[l, t, min(w, r), min(h, b)] for l, t, r, b in figuras]
+
+
+DETALHE_ALCANCE = 32  # pt em volta da figura: a escala, o título do eixo e a legenda dela (o alcance dos rótulos da
+# figura vetorial em pdf_figuras)
+DETALHE_PROSA_LARGURA = 0.5  # da largura da figura: a linha perto dela com essa largura e frase é prosa, não rótulo
+DETALHE_CABECALHO = 0.08  # da altura da região: a linha acima da figura nessa faixa é o cabeçalho corrido, não rótulo
+DETALHE_VAO_CALHA = 3  # vezes o vão entre as palavras: mais que isso é calha (o espaço largo da máquina de escrever
+# fica em menos de 2,5; a calha de 24 pt entre colunas de letra de 10 pt, em 5 ou mais)
+DETALHE_CAIXA_ALTA = 3  # alturas de letra (a mediana das caixas da página): a caixa mais alta é texto vertical ou letra
+# de título, não uma linha de texto
+DETALHE_LEGENDA_LINHAS = 10  # linhas de uma legenda, com a primeira: a mais longa dos relatórios escaneados do corpus,
+# a da prancha de fotos da USGS (A a F), tem 8; o teto para o corpo do texto que vem logo depois na mesma entrelinha
+DETALHE_LEGENDAS = 2  # a legenda do painel ("(b) …") e a da figura logo abaixo dela
+# "Figure 3.", "FIG. 3a", "Figura 3 -", "Figure 3 Title", ou "(b) ": com maiúscula ("… as shown in / figure 3. The" é
+# prosa) e o número como o OCR datilografado o lê ("i0" por "10"), seguido de pontuação, do fim ou de maiúscula
+# ("Figure 3 shows that …" é a prosa que cita a figura)
+_LEGENDA = re.compile(
+    r"^(?:(?:F(?i:ig(?:ure|ura)?)|G(?i:ráfico)|C(?i:hart))\.?\s*[-–—]?\s*(?:\d+[a-z]?|[\dIil|][\dOoIil|]*)"
+    r"(?=\s*[.:|\-–—]|\s*$|\s+[A-ZÀ-Ý(])|\((?i:[a-z])\)\s)"
+)
+_MINUSCULA = re.compile(r"(?<!\w)[a-zß-ÿ]{3,}(?!\w)")
+
+
+def linhas_do_ocr(textos, tique):
+    """As caixas do OCR na mesma altura viram trechos, [l, t, r, b, texto, caixas, linha]. `linha` é a linha larga,
+    [l, t, r, b, texto, caixas], com as caixas a até quatro alturas de letra uma da outra (a prosa datilografada, a
+    legenda com os espaços da máquina de escrever); o trecho é o pedaço dela entre dois vãos de mais de uma altura e de
+    mais de DETALHE_VAO_CALHA vezes o vão entre as palavras: a calha entre duas colunas, ou entre duas figuras lado a
+    lado, destoa dele. O vão entre as palavras é o mediano entre duas caixas de uma palavra cada, nas linhas com frase
+    (não o passo dos números de um eixo), o menor entre o da linha e o da página; sem nenhum (o OCR que dá uma caixa
+    por linha de coluna), meia altura de letra. A caixa de mais de DETALHE_CAIXA_ALTA alturas de letra (o título
+    vertical do eixo) fica sozinha: não junta as linhas que cruza. `textos`: caixas (l, t, r, b, texto) em pixels."""
+    if not textos:
+        return []
+    letra = max(1, median(c[3] - c[1] for c in textos))
+    altas = [c for c in textos if c[3] - c[1] > DETALHE_CAIXA_ALTA * letra]
+    por_centro = sorted((c for c in textos if c[3] - c[1] <= DETALHE_CAIXA_ALTA * letra), key=lambda c: c[1] + c[3])
+    largas, k = [[*c[:4], c[4], [c]] for c in altas], 0
+    while k < len(por_centro):
+        _, t, _, b, _ = por_centro[k]
+        fim = k + 1
+        while fim < len(por_centro) and por_centro[fim][1] + por_centro[fim][3] - (t + b) <= b - t:
+            fim += 1
+        linha = None
+        for caixa in sorted(por_centro[k:fim]):
+            tique()
+            l, t, r, b, _ = caixa
+            if linha is None or l - linha[2] > 4 * max(b - t, linha[3] - linha[1]):
+                linha = [l, t, r, b, "", []]
+                largas.append(linha)
+            linha[:4] = [min(l, linha[0]), min(t, linha[1]), max(r, linha[2]), max(b, linha[3])]
+            linha[5].append(caixa)
+        k = fim
+    vaos, entre_palavras = [], []
+    for linha in largas:
+        tique()
+        linha[4] = " ".join(c[4] for c in linha[5]).strip()
+        vaos.append([])
+        entre_palavras.append([])
+        direita, de_prosa = linha[5][0][2], len(_MINUSCULA.findall(linha[4])) >= 3
+        for antes, c in pairwise(linha[5]):  # o vão até a caixa, depois da mais à direita até ali
+            vaos[-1].append(c[0] - direita)
+            if de_prosa and len(antes[4].split()) == 1 and len(c[4].split()) == 1:
+                entre_palavras[-1].append(c[0] - direita)
+            direita = max(direita, c[2])
+    todos = [v for vs in entre_palavras for v in vs]
+    da_pagina = median(todos) if todos else letra / 2
+    trechos = []
+    for linha, vs, palavras in zip(largas, vaos, entre_palavras, strict=True):
+        palavra = min(median(palavras), da_pagina) if len(palavras) >= 3 else da_pagina
+        calha = max(linha[3] - linha[1], DETALHE_VAO_CALHA * palavra)
+        caixas, inicio = linha[5], 0
+        for n in range(1, len(caixas) + 1):
+            tique()
+            if n == len(caixas) or vs[n - 1] > calha:
+                parte = caixas[inicio:n]
+                trechos.append(
+                    [
+                        min(c[0] for c in parte),
+                        min(c[1] for c in parte),
+                        max(c[2] for c in parte),
+                        max(c[3] for c in parte),
+                        " ".join(c[4] for c in parte).strip(),
+                        parte,
+                        linha,
+                    ]
+                )
+                inicio = n
+    return trechos
+
+
+def com_rotulos(figura, linhas, tamanho, escala, tique, outras=()):
+    """A caixa da figura de um scan com o texto dela, que a grade de tinta deixa de fora: o trecho que a caixa corta,
+    os rótulos a até DETALHE_ALCANCE dela (os números e o título dos eixos, a escala, a legenda ao lado; só as palavras
+    nesse alcance) e a legenda mais perto, abaixo da metade dela ("Figura N", ou a do painel, "(b) …", e a da figura
+    logo depois), com as linhas que a continuam. Rótulo é todo trecho que não é prosa nem cabeçalho corrido: prosa é a
+    linha larga com frase (três palavras minúsculas ou mais) e a linha que fecha o parágrafo dela, na mesma margem logo
+    abaixo; os meses de um eixo e o título em maiúsculas são rótulo. O rótulo entre duas figuras fica com a mais
+    perto; a legenda, com a de cima. Se com o texto a caixa passa de DETALHE_AREA_MAX da região (o mapa que ocupa a
+    página, a capa), fica a caixa da tinta. `linhas`: os trechos de `linhas_do_ocr`; `tamanho`: (largura, altura) da
+    região em pixels; `escala`: pixels por ponto; `outras`: as caixas das outras figuras da região."""
+    alcance = DETALHE_ALCANCE * escala
+    prosa = DETALHE_PROSA_LARGURA * (figura[2] - figura[0])
+    caixa = list(figura)
+
+    def distancia(c, ate=caixa):
+        return max(c[0] - ate[2], ate[0] - c[2], c[1] - ate[3], ate[1] - c[3], 0)
+
+    def dela(c):  # o número do eixo do gráfico ao lado fica com ele; a legenda, embaixo da figura dela, às vezes fica
+        # mais perto da figura de baixo e não passa por aqui
+        return all(distancia(c, figura) <= distancia(c, outra) for outra in outras)
+
+    # a prosa e a linha que fecha o parágrafo dela, na mesma margem e logo abaixo de uma linha de prosa: a última linha
+    # de prosa de cada margem (em passos da altura mediana das linhas) basta para achar a de cima. Prosa é a linha
+    # larga; o trecho dela é prosa também
+    largas = sorted({id(x[6]): x[6] for x in linhas}.values(), key=lambda x: x[1])
+    de_prosa, por_topo = set(), sorted(linhas, key=lambda x: x[1])
+    passo, ultima, anterior, vaos = max(1, median(x[3] - x[1] for x in largas)) if largas else 1, {}, {}, []
+    for linha in largas:
+        tique()
+        altura, margem = linha[3] - linha[1], round(linha[0] / passo)
+        if (acima := anterior.get(margem)) and 0 <= linha[1] - acima[3] <= 2 * passo:
+            vaos.append(linha[1] - acima[3])  # o vão entre duas linhas seguidas da mesma margem: a entrelinha
+        anterior[margem] = linha
+        if not (linha[2] - linha[0] >= prosa and len(_MINUSCULA.findall(linha[4])) >= 3) and not any(
+            (acima := ultima.get(m))
+            and abs(acima[0] - linha[0]) <= altura
+            and -altura / 2 <= linha[1] - acima[3] <= altura
+            for m in range(margem - 2, margem + 3)
+        ):
+            continue
+        de_prosa.add(id(linha))
+        ultima[margem] = linha
+
+    def rotulo(linha):
+        cabecalho = linha[3] <= min(figura[1], DETALHE_CABECALHO * tamanho[1])
+        return id(linha[6]) not in de_prosa and not cabecalho
+
+    def junta(c):
+        # a caixa do OCR é a da fonte invisível, não a da letra no papel: a folga de uma altura de letra cobre a
+        # diferença (a da caixa, até a mediana: a do título vertical é a altura do eixo)
+        folga = min(c[3] - c[1], passo)
+        caixa[:] = [
+            min(caixa[0], c[0] - folga),
+            min(caixa[1], c[1] - folga / 2),
+            max(caixa[2], c[2] + folga),
+            max(caixa[3], c[3] + folga / 2),
+        ]
+
+    for c in [c for x in linhas if distancia(x) == 0 for c in x[5] if dela(c)]:
+        tique()
+        junta(c)
+    for _ in range(2):  # o rótulo do rótulo: o título do eixo depois dos números dele
+        rotulos = [x for x in linhas if rotulo(x) and distancia(x) <= alcance]
+        for c in [c for x in rotulos for c in x[5] if distancia(c) <= alcance and dela(c)]:
+            tique()
+            junta(c)
+    # a legenda: a mais perto da figura, da metade dela para baixo, e as linhas que a continuam; a do painel ("(b) …")
+    # pode vir antes da legenda da figura. A primeira linha que continua uma legenda fica na entrelinha da página, ou
+    # até duas alturas abaixo quando não abre um parágrafo: a linha seguinte a ela não fica mais perto (a legenda em
+    # espaço duplo da máquina de escrever, a página só de figura); as seguintes, na entrelinha da legenda
+    meio, usadas, tipica = (figura[1] + figura[3]) / 2, set(), median(vaos) if vaos else 0
+
+    def abre_paragrafo(j, vao):
+        linha = por_topo[j]
+        for seguinte in islice(por_topo, j + 1, None):
+            tique()
+            if seguinte[1] > linha[1] + (linha[3] - linha[1]) / 2 and seguinte[0] < linha[2] and linha[0] < seguinte[2]:
+                return seguinte[1] - linha[3] < vao - (linha[3] - linha[1]) / 4
+        return False
+
+    for _ in range(DETALHE_LEGENDAS):
+        legendas = [
+            (distancia(x), k)
+            for k, x in enumerate(por_topo)
+            if k not in usadas and x[1] >= meio and distancia(x) <= alcance and _LEGENDA.match(x[4])
+        ]
+        if not legendas:
+            break
+        k = min(legendas)[1]
+        usadas.add(k)
+        inicio = bloco = por_topo[k]
+        junta(inicio)
+        altura, entrelinha, n = inicio[3] - inicio[1], None, 1
+        for j in range(k + 1, len(por_topo)):
+            tique()
+            linha, vao = por_topo[j], por_topo[j][1] - bloco[3]
+            limite = tipica if entrelinha is None else entrelinha
+            if n == DETALHE_LEGENDA_LINHAS or vao > 2 * altura:
+                break
+            if not (
+                linha[3] - linha[1] >= altura / 2  # não o farelo do OCR
+                and linha[1] > bloco[1]
+                and linha[0] >= inicio[0] - altura
+                and linha[0] < inicio[2]
+                and inicio[0] < linha[2]
+            ):
+                continue
+            if _LEGENDA.match(linha[4]) or (
+                vao > limite + altura / 4 and (entrelinha is not None or abre_paragrafo(j, vao))
+            ):
+                break
+            junta(linha)
+            bloco, n = linha, n + 1
+            entrelinha = vao if entrelinha is None else entrelinha
+        if not inicio[4].startswith("("):  # a legenda da figura fecha; a do painel pode ter a da figura logo depois
+            break
+    l, t, r, b = max(0, caixa[0]), max(0, caixa[1]), min(tamanho[0], caixa[2]), min(tamanho[1], caixa[3])
+    if (r - l) * (b - t) > DETALHE_AREA_MAX * tamanho[0] * tamanho[1]:
+        return list(figura)
+    return [round(l), round(t), round(r), round(b)]
+
+
+def detalhes_do_scan(imagem, textos, escala, tique):
+    """Os recortes ampliados de uma página escaneada: as figuras de `figuras_do_scan`, cada uma com o texto dela
+    (`com_rotulos`). Duas que com o texto se cruzam (pedaços do mesmo desenho que as cotas ligam) viram uma só, para
+    a IA não ler o mesmo desenho duas vezes, desde que juntas não passem de DETALHE_AREA_MAX; as que só ficam perto
+    (dois gráficos empilhados) continuam separadas, cada uma com a ampliação dela. `textos`: caixas (l, t, r, b,
+    texto) em pixels; `escala`: pixels por ponto."""
+    linhas = linhas_do_ocr(textos, tique)
+    figuras = figuras_do_scan(imagem, [c[:4] for c in textos], tique)
+    caixas = [
+        com_rotulos(f, linhas, imagem.size, escala, tique, figuras[:k] + figuras[k + 1 :])
+        for k, f in enumerate(figuras)
+    ]
+    teto = DETALHE_AREA_MAX * imagem.width * imagem.height
+    juntou = True
+    while juntou:
+        juntou = False
+        for a, b in ((a, b) for k, a in enumerate(caixas) for b in caixas[k + 1 :]):
+            uniao = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+            cruzam = a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+            if cruzam and (uniao[2] - uniao[0]) * (uniao[3] - uniao[1]) <= teto:
+                a[:] = uniao
+                caixas.remove(b)
+                juntou = True
+                break
+    return caixas
 
 
 REGUA_PASSO = 16  # px da imagem ampliada: comprimida neste passo, a linha pontilhada (ponto e espaço de até ~4 pt) vira
