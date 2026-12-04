@@ -23,10 +23,11 @@ transparente sobre uma de baixo que aparece em volta dela continua no mesmo reco
 (o mesmo vão no outro eixo, mesmo passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de baixo
 sai em branco o que a página mostra só da figura de cima: a área que a foto dela esconde, o resto da figura fora das
 fotos de baixo (o título, a moldura) e, na foto de baixo a até 6 pt da área escondida, o que ela não mostra (a moldura
-do regional, 4,5 pt fora da foto dele, mesmo do lado em que a figura dele não cresceu até a moldura). O resto das fotos de baixo fica, com o que está desenhado nelas, mesmo sob a caixa
-de um mapa crescido. O texto nativo que sai em branco não entra na leitura nem serve de lugar para ela. A conferência
-custa duas renderizações por foto de baixo: são até 8 por página, e a página com mais de 100 fotos do tamanho de uma
-figura deixa todas no mesmo recorte, como antes.
+do regional, 4,5 pt fora da foto dele, mesmo do lado em que a figura dele não cresceu até a moldura). O resto das fotos
+de baixo fica, com o que está desenhado nelas, mesmo sob a caixa de um mapa crescido. O texto nativo que sai em branco
+não entra na leitura nem serve de lugar para ela. A conferência custa duas renderizações por foto de baixo: são até 8
+por página, e a página com mais de 100 fotos do tamanho de uma figura deixa todas no mesmo recorte, como antes.
 
-Limite conhecido: o texto nativo dos rótulos do mapa continua na ordem do extrator, que mistura linhas de rótulos
-vizinhos.
+Limites conhecidos: o texto nativo dos rótulos do mapa continua na ordem do extrator, que mistura linhas de rótulos
+vizinhos. E o rótulo da foto de baixo a até 6 pt da área escondida, sobre uma parte dela da cor da página, sai do recorte
+dela (a página não muda ali sem a foto); fica visível na margem do recorte de cima e no texto do corpo.
