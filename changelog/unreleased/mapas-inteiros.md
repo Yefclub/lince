@@ -16,12 +16,16 @@ painel (as fotos do mapa de detalhe de Mammoth) não cresce: é lida com ele.
 
 Na p. 2, o mapa regional fica por cima do canto do mapa do parque. As duas fotos eram unidas num recorte só, que ainda
 levava a coluna de texto ao lado, cortava o título "Regional Map" e a última linha da legenda. Agora a foto que cobre
-outra em parte é outra figura quando cobre pelo menos 10 % da menor, tem o meio fora da de baixo e esconde a área comum:
-a página renderizada ali sai igual sem a foto de baixo. É o que a página mostra, seja qual for o motivo. No NPS, o mapa
-regional é transparente e o do parque é recortado em volta dele. A foto de cima girada ou transparente sobre uma de baixo
-que aparece em volta dela continua no mesmo recorte, assim como as fatias de uma imagem (o mesmo vão no outro eixo, mesmo
-passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de baixo, a figura de cima inteira sai em
-branco, com o título e a moldura, e o texto nativo dela não entra na leitura nem serve de lugar para ela.
+outra em parte é outra figura quando cobre pelo menos 10 % da menor e menos de 90 % da de baixo, tem o meio fora da de
+baixo e esconde a área comum: a página renderizada ali sai igual sem a foto de baixo. É o que a página mostra, seja qual
+for o motivo. No NPS, o mapa regional é transparente e o do parque é recortado em volta dele. A foto de cima girada ou
+transparente sobre uma de baixo que aparece em volta dela continua no mesmo recorte, assim como as fatias de uma imagem
+(o mesmo vão no outro eixo, mesmo passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de
+baixo, sai em branco a área que a de cima esconde e o resto da figura de cima fora das fotos de baixo (o título, a
+moldura); a parte da foto de baixo que a página mostra fica, mesmo sob a caixa de um mapa crescido. O texto nativo que
+sai em branco não entra na leitura nem serve de lugar para ela. A conferência custa duas renderizações por foto de
+baixo: são até 8 por página, e a página com mais de 100 fotos do tamanho de uma figura deixa todas no mesmo recorte,
+como antes.
 
 Limite conhecido: o texto nativo dos rótulos do mapa continua na ordem do extrator, que mistura linhas de rótulos
 vizinhos.

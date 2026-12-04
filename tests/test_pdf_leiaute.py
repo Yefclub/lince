@@ -1085,10 +1085,15 @@ def test_potencia_e_titulo_numerado_nao_viram_nota(tmp_path):
     assert "Resultados regionais" not in rendimento.instrucao.split("NOTAS")[1].split(">>>")[0]
 
 
-def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno"):
+def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno", foto_embaixo=False):
     """O mapa do NPS: a foto do relevo com o desenho por cima (rios, estradas), e o desenho continua além dela (a
-    estrada até a margem, o parque vizinho embaixo, com a legenda ao lado). No topo, a faixa de mapas de detalhe."""
+    estrada até a margem, o parque vizinho embaixo, com a legenda ao lado). No topo, a faixa de mapas de detalhe.
+    `foto_embaixo`: uma foto verde desenhada antes, com o canto de cima sob o mapa e uma estrada dele passando nela."""
     c = canvas.Canvas(str(caminho), pagesize=(792, 1224))
+    if foto_embaixo:
+        verde = io.BytesIO()
+        Image.new("RGB", (40, 40), (40, 160, 90)).save(verde, "PNG")
+        c.drawImage(ImageReader(verde), 560, 60, 200, 200)
     imagem = io.BytesIO()
     Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
     c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
@@ -1113,6 +1118,10 @@ def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno"):
     c.setLineWidth(0)
     c.line(20, 40, 772, 40)  # o fio fino do rodapé, sem área, longe do mapa
     c.setLineWidth(1)
+    if foto_embaixo:
+        c.setLineWidth(2)
+        c.lines([(600, 400, 690, 120)])
+        c.setLineWidth(1)
     _linhas(c, 300, 600, [rotulo_no_mapa], 9)
     for k, rotulo in enumerate(["Fonte Velha", "Vila do Cânion", "Lago Oeste"]):
         x = 30 + 244 * k
@@ -1142,6 +1151,60 @@ def test_mapa_sobre_foto_leva_o_desenho_que_continua_alem_dela(tmp_path):
     assert l <= 20 and 40 < b <= 80  # o rótulo cortado e a estrada até o fim, com o parque vizinho e a legenda
     assert 950 < t <= 985  # sem a faixa de detalhes
     assert len(paineis) == 3 and all(d.caixa[1] >= 950 for d in paineis)
+
+
+def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
+    """O mapa crescido passa sobre a foto desenhada antes dele, mas só a foto do mapa esconde a outra, no canto. No
+    recorte da foto de baixo sai em branco só esse canto; o resto dela, sob a caixa do mapa, fica."""
+    p = tmp_path / "mapa.pdf"
+    _mapa_sobre_foto(p, foto_embaixo=True)
+
+    (foto,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem" and t.caixa[0] > 500]
+
+    l, b, r, t = foto.caixa
+    recorte = Image.open(io.BytesIO(foto.imagem)).convert("RGB")
+
+    def cor(x, y):
+        return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
+
+    assert cor(650, 230) == (255, 255, 255)  # o canto sob a foto do mapa
+    assert cor(580, 150)[1] > 120 and cor(740, 150)[1] > 120  # sob a caixa do mapa, mas à mostra na página
+
+
+def _cruzadas(caminho, n):
+    """n faixas horizontais e, depois, n verticais: cada vertical cobre em parte cada horizontal."""
+    foto = io.BytesIO()
+    Image.effect_noise((64, 64), 40).convert("RGB").save(foto, "PNG")
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    for k in range(n):
+        c.drawImage(ImageReader(io.BytesIO(foto.getvalue())), 20, 40 + k * 700 / n, 572, 60)
+    for k in range(n):
+        c.drawImage(ImageReader(io.BytesIO(foto.getvalue())), 20 + k * 480 / n, 30, 100, 740)
+    c.save()
+
+
+def test_fotos_cruzadas_demais_nao_prendem_a_pagina(tmp_path, monkeypatch):
+    """Cada foto de baixo custa duas renderizações da página, feitas com a trava da PDFium: 60 faixas cruzadas levavam
+    33 s numa página de poucos KB. Até FOTOS_COBERTAS_MAX fotos de baixo são conferidas; acima de FOTOS_GRANDES_MAX
+    fotos, nenhuma, e as fotos ficam no mesmo recorte: nada some."""
+    import pypdfium2 as pdfium
+
+    from lince import pdf
+
+    renderizacoes = []
+    original = pdfium.PdfPage.render
+
+    def render(self, *a, **k):
+        renderizacoes.append(1)
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(pdfium.PdfPage, "render", render)
+    for n, maximo in ((30, 2 * pdf.FOTOS_COBERTAS_MAX), (60, 0)):
+        p = tmp_path / f"cruzadas{n}.pdf"
+        _cruzadas(p, n)
+        renderizacoes.clear()
+        pdf._coleta(pdfium.PdfDocument(p), 0)
+        assert len(renderizacoes) <= maximo + 1  # e o fundo
 
 
 def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
@@ -1214,7 +1277,7 @@ def test_mapa_de_baixo_nao_le_o_texto_nem_o_titulo_do_de_cima(tmp_path):
 
     assert len(fotos) == 2 and fotos[0].caixa[2] < 380  # a estrada e o rótulo do regional não esticam o parque
     assert "Cidade Azul" not in fotos[0].instrucao and "Cidade Azul" in fotos[1].instrucao
-    assert md.index("Parque Nacional da Serra") < md.index("Leitura do parque")
+    assert md.index("Parque Nacional da Serra") < md.index("Leitura do parque") < md.index("Mapa Regional com")
 
 
 def _fotos(caminho, fotos, recorte=None):
@@ -1251,7 +1314,7 @@ def _fotos(caminho, fotos, recorte=None):
     [
         # fatias de uma imagem, encostadas e passando 20 % uma sobre a outra
         [(60, 300, 480, 100, 0, False), (60, 400, 480, 100, 0, False), (60, 500, 480, 100, 0, False)],
-        [(60, 300, 480, 100, 0, False), (60, 380, 480, 100, 0, False)],
+        [(60, 300, 480, 100, 0, False), (61, 380, 479, 100, 0, False)],  # com o vão 1 pt diferente
         [(60, 300, 480, 300, 0, False), (300, 420, 120, 80, 0, False)],  # o detalhe inteiro dentro da foto
         [(60, 300, 480, 300, 0, False), (440, 420, 120, 80, 0, False)],  # e o que passa da borda, com o meio dentro
         [(60, 300, 300, 300, 0, False), (340, 560, 200, 200, 0, False)],  # cobre 4 % do canto: só encosta
@@ -1272,12 +1335,14 @@ def test_foto_que_nao_esconde_o_canto_da_outra_e_parte_dela(tmp_path, fotos):
     assert [t.tipo for t in Leitor().preparar(p).tarefas].count("imagem") == 1
 
 
-def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path):
+@pytest.mark.parametrize("x", [280, 279.5])
+def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path, x):
     """NPS, p. 2: o mapa regional é uma imagem transparente, e o mapa do parque, embaixo, é recortado em volta dele. A
-    área comum só mostra o regional: são duas figuras, e o canto sai em branco no recorte do parque."""
+    área comum só mostra o regional: são duas figuras, e o canto sai em branco no recorte do parque. Vale também com o
+    regional meio ponto fora do recorte, que deixa ver uma lasca do parque na borda."""
     p = tmp_path / "fotos.pdf"
     parque = [(60, 300), (360, 300), (360, 480), (280, 480), (280, 600), (60, 600)]  # sem o canto de cima à direita
-    _fotos(p, [(60, 300, 300, 300, 0, False), (280, 480, 200, 200, 0, True)], recorte=parque)
+    _fotos(p, [(60, 300, 300, 300, 0, False), (x, 480, 200, 200, 0, True)], recorte=parque)
 
     fotos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem"), key=lambda t: t.caixa[0])
 
@@ -1360,6 +1425,9 @@ def _cresce(caminhos=(), vistas=(), itens=(), outras=(), por_cima=20):
         ({"itens": [("Entrada Leste", 480, 300, 60)], "outras": [(505, 280, 700, 400)]}, [100, 100, 500, 500], []),
         # o lado que cresceu para antes da linha de texto ao lado, com a margem
         ({"caminhos": [(420, 300, 560, 302)], "itens": [("Texto da coluna", 563, 300, 80)]}, [100, 100, 556, 500], []),
+        ({"caminhos": [(40, 300, 180, 302)], "itens": [("Texto da coluna", -43, 300, 80)]}, [44, 100, 500, 500], []),
+        ({"caminhos": [(300, 420, 302, 560)], "itens": [("Texto de cima", 250, 563, 80)]}, [100, 100, 500, 556], []),
+        ({"caminhos": [(300, 40, 302, 180)], "itens": [("Texto de baixo", 250, 27, 80)]}, [100, 44, 500, 500], []),
     ],
 )
 def test_mapa_cresce_ate_o_desenho_que_continua_fora_da_foto(entrada, caixa, sobram):
