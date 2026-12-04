@@ -79,6 +79,7 @@ def agrupar(tarefas, pasta, max_itens=12):
                 "itens": [
                     {"n": n, "tarefa": t["id"], "modo": t["modo"], "ancora": t.get("ancora", "")[:600]}
                     | ({"titulo": t["titulo"]} if t.get("titulo") else {})
+                    | ({"notas": t["notas"]} if t.get("notas") else {})
                     for n, t in its
                 ],
             }
