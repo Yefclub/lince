@@ -148,43 +148,48 @@ def _dentro(g, linha):
 
 def _no_fundo(g, identificacoes, textos, linhas, grupos):
     """O fundo preenchido que contém a identificação da figura (o título, o gráfico e as notas, como nos boletins do
-    CDC) é o limite dela, como a moldura: a prosa logo acima ou abaixo não é rótulo. Fora dele só entram a legenda que
-    começa nele e continua abaixo, as notas logo abaixo e os rótulos em série (a escala ao lado, as categorias
-    embaixo: dois ou mais na mesma linha ou na mesma coluna), nunca acima de um título que está no topo. A linha curta
-    solta (o fim de um parágrafo, o título da seção seguinte) fica fora."""
+    CDC) é o limite dela, como a moldura: a prosa logo acima ou abaixo não é rótulo. Os rótulos de fora (a escala, as
+    categorias, a legenda ao lado) ainda entram, como num desenho sem limite, menos a prosa e nada acima de um título
+    que está no topo; do fundo também saem a legenda que começa nele e continua abaixo e a nota logo abaixo."""
     esq, dir_ = _limites_laterais(g, grupos)
     titulo_no_topo = any((i[1] + i[3]) / 2 > (g[1] + g[3]) / 2 for i in identificacoes)
+    fora = [(x, texto) for x, texto in linhas if not _contem(g, x, 1)]
+    # a linha larga é prosa, e o parágrafo vai inteiro: a linha encostada na mesma margem (o fim curto do parágrafo,
+    # o título da seção logo acima dele) também
+    prosa = [x for x, texto in fora if x[2] - x[0] >= PROSA_LARGURA * (g[2] - g[0]) and not _NOTA.match(texto)]
+    mudou = True
+    while mudou:
+        mudou = False
+        for x, _ in fora:
+            if x not in prosa and any(
+                abs(x[0] - p[0]) <= 3 and max(x[1] - p[3], p[1] - x[3]) <= max(x[3] - x[1], p[3] - p[1]) for p in prosa
+            ):
+                prosa.append(x)
+                mudou = True
     caixa = g
     for identificacao in identificacoes:
         caixa = _uniao(caixa, _ate_fim_do_bloco(identificacao, linhas, g[2] + 12))
-    fora = [
-        x
-        for x, texto in textos
-        if len(texto) <= 24
-        and not _contem(g, x, 1)
-        and max(esq, g[0] - 40) <= x[0] <= x[2] <= min(dir_, g[2] + 40)
-        and g[1] - 30 <= x[1] <= x[3] <= (g[3] if titulo_no_topo else g[3] + 30)
-    ]
-    for x in fora:
-        ao_lado = x[2] <= g[0] + 2 or x[0] >= g[2] - 2
-        if any(
-            y is not x
-            and (
-                abs(y[1] - x[1]) < 2
-                or (ao_lado and min(x[2], y[2]) > max(x[0], y[0]) and (y[2] <= g[0] + 2) == (x[2] <= g[0] + 2))
-            )
-            for y in fora
-        ):
-            caixa = _uniao(caixa, x)
     notas = [
-        n
-        for n, texto in linhas
-        if 0 <= caixa[1] - n[3] <= 40
-        and esq <= n[0] <= n[2] <= dir_
-        and (_NOTA.match(texto) or _MARCA_DE_NOTA.match(texto))
+        n for n, texto in fora if 0 <= caixa[1] - n[3] <= 40 and esq <= n[0] <= n[2] <= dir_ and _NOTA.match(texto)
     ]
     if notas:
         caixa = _uniao(caixa, _ate_fim_do_bloco(max(notas, key=lambda n: n[3]), linhas, dir_))
+    for _ in range(2):
+        perto = [
+            x
+            for x, _ in textos
+            if not any(_contem(p, x, 1) for p in prosa)
+            and max(esq, g[0] - 40) <= x[0] <= min(dir_, g[2] + 40)
+            and caixa[1] - 30 <= x[1]
+            and x[3] <= (g[3] if titulo_no_topo else caixa[3] + 30)
+        ]
+        if perto:
+            caixa = [
+                min(caixa[0], min(x[0] for x in perto)),
+                min(caixa[1], min(x[1] for x in perto) - 4),
+                max(caixa[2], max(min(x[2], dir_) for x in perto)),
+                max(caixa[3], max(x[3] for x in perto)),
+            ]
     return caixa
 
 
@@ -329,6 +334,7 @@ def _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
     return all(minimo >= 250 for minimo, _ in trecho.getextrema())
 
 
+PROSA_LARGURA = 0.5  # fração da largura do fundo: a linha fora dele com essa largura é prosa, não rótulo
 FUNDO_AREA_MIN = 0.02  # fração da página: caminho desse tamanho que envolve só texto ou prosa é fundo de layout
 PROSA_DE_MOLDURA_MIN = 8  # linhas de prosa (5 palavras ou mais) dentro de um caminho para ele ser moldura de página
 FUNDOS_DE_TEXTO_MAX = 6  # faixas (de 2 até esse número) atrás de uma linha de texto cada: acima disso, é gráfico

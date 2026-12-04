@@ -298,7 +298,9 @@ def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinh
     _linhas(c, 90, 195, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
     c.setFont("Helvetica-Bold", 11)
     c.drawString(90, 160, "Summary")
-    _linhas(c, 90, 140, ["Prosa da seção seguinte, que começa logo abaixo do gráfico."] * 2, tamanho=10, passo=14)
+    _linhas(
+        c, 90, 140, ["Fontes de energia renovável cresceram no período, com mais palavras."] * 2, tamanho=10, passo=14
+    )
     c.save()
 
     (caixa,) = _desenhos(caminho)
@@ -307,20 +309,28 @@ def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinh
 
 
 def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do_fundo(tmp_path):
-    """O fundo atrás do título e das barras, com a escala à esquerda, as categorias e as notas embaixo, fora dele:
-    o recorte continua levando os rótulos do gráfico."""
+    """O fundo atrás do título e das barras, com a escala à esquerda, a legenda à direita, as categorias (uma longa), o
+    título do eixo sozinho e as notas embaixo, fora dele: o recorte continua levando os rótulos do gráfico."""
     caminho = tmp_path / "rotulos-fora-do-fundo.pdf"
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _fundo_com_titulo(c, 108, 220)
     for k, valor in enumerate(("0", "50", "100", "150")):
         _linhas(c, 88, 262 + k * 60, [valor], tamanho=7)
-    for k, grupo in enumerate(("Grupo A", "Grupo B", "Grupo C", "Grupo D")):
-        _linhas(c, 140 + k * 90, 208, [grupo], tamanho=7)
-    _linhas(c, 110, 194, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
+    _linhas(c, 150, 210, ["Grupo A"], tamanho=7)
+    _linhas(c, 300, 210, ["Ensino médio ou menos que isso"], tamanho=7)
+    _linhas(c, 300, 201, ["Percentual"], tamanho=7)
+    _linhas(c, 530, 400, ["Mais de 50 no censo"], tamanho=7)
+    nota = [
+        "NOTE: estimativas ajustadas por idade pelo método direto, com a população do censo de 2000 por faixa etária,",
+        "por sexo e por região, com os pesos da amostra e os intervalos de confiança de 95% em cada um dos grupos.",
+        "SOURCE: pesquisa nacional.",
+    ]
+    _linhas(c, 110, 192, nota, tamanho=6, passo=7)
     c.save()
 
     (caixa,) = _desenhos(caminho)
-    assert _cobre(caixa, 90, 263) and _cobre(caixa, 145, 209) and _cobre(caixa, 112, 188)
+    assert _cobre(caixa, 90, 263) and _cobre(caixa, 155, 211) and _cobre(caixa, 112, 179) and _cobre(caixa, 330, 186)
+    assert _cobre(caixa, 395, 211) and _cobre(caixa, 305, 202) and _cobre(caixa, 535, 401)
 
 
 def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(tmp_path):
@@ -333,9 +343,9 @@ def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(t
         c.rect(130, 380 + k * 50, largura, 30, fill=1, stroke=0)
     c.setFillColorRGB(0, 0, 0)
     legenda = [
-        "Figure 3. Taxa por região, com estimativas",
-        "ajustadas por idade e intervalos de confiança",
-        "e a fonte.",
+        "Figure 3. Taxa por região, com estimativas ajustadas por idade, por sexo e por grupo",
+        "de escolaridade, com intervalos de confiança de 95% e a fonte da pesquisa domiciliar",
+        "do instituto.",
     ]
     _linhas(c, 92, 312, legenda, tamanho=9, passo=11)
     _linhas(c, 90, 250, ["Prosa da seção seguinte, que começa abaixo da legenda da figura."] * 2, tamanho=10, passo=14)
