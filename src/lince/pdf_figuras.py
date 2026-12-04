@@ -140,10 +140,90 @@ def _limites_laterais(g, grupos):
     return esq, dir_
 
 
-def _expandir(g, moldura, textos, linhas, grupos):
+def _dentro(g, linha):
+    """A linha está no desenho: a caixa dela é a do corpo da fonte, que passa do topo do fundo onde o título encosta;
+    o meio da linha decide."""
+    return g[0] - 1 <= linha[0] <= linha[2] <= g[2] + 1 and g[1] - 1 <= linha[1] and (linha[1] + linha[3]) / 2 <= g[3]
+
+
+def _prosa(corrida, largura, corpo, tique):
+    """As linhas de prosa fora do fundo: o trecho de duas linhas ou mais encostadas na mesma margem e na mesma altura
+    (o parágrafo, com o fim curto dele e o título da seção logo acima), na altura do corpo do texto, que tem uma linha
+    larga fora da nota. A legenda larga, a escala, as categorias e as notas numa fonte menor que o corpo não são
+    prosa. `corrida`: caixa da linha -> se ela pode ser a linha larga (a nota não). Linear nas linhas da página."""
+    margens, prosa = [], []
+    for x in sorted(corrida, key=lambda x: x[0]):
+        if not margens or x[0] - margens[-1][-1][0] > 3:
+            margens.append([])
+        margens[-1].append(x)
+    for margem in margens:
+        tique()
+        trecho = []
+        for x in sorted(margem, key=lambda x: -x[3]) + [None]:
+            if trecho and x is not None:
+                p = trecho[-1]
+                if p[1] - x[3] <= max(x[3] - x[1], p[3] - p[1]) and abs((x[3] - x[1]) - (p[3] - p[1])) <= 1.5:
+                    trecho.append(x)
+                    continue
+            if (
+                len(trecho) >= 2
+                and trecho[0][3] - trecho[0][1] >= PROSA_CORPO * corpo
+                and any(t[2] - t[0] >= PROSA_LARGURA * largura and corrida[t] for t in trecho)
+            ):
+                prosa.extend(trecho)
+            trecho = [x]
+    return prosa
+
+
+def _no_fundo(g, identificacoes, textos, linhas, grupos, tique):
+    """O fundo preenchido que contém a identificação da figura (o título, o gráfico e as notas, como nos boletins do
+    CDC) é o limite dela, como a moldura: a prosa logo acima ou abaixo não é rótulo. Os rótulos de fora (a escala, as
+    categorias, a legenda ao lado) ainda entram, como num desenho sem limite, menos a prosa e nada acima de um título
+    que está no topo; do fundo também saem a legenda que começa nele e continua abaixo e a nota logo abaixo."""
+    esq, dir_ = _limites_laterais(g, grupos)
+    titulo_no_topo = any((i[1] + i[3]) / 2 > (g[1] + g[3]) / 2 for i in identificacoes)
+    fora = [(x, texto) for x, texto in linhas if not _contem(g, x, 1)]
+    corrida = {tuple(x): not _NOTA.match(texto) for x, texto in fora}
+    # a altura do corpo é a da letra mediana da página
+    alturas, metade = sorted((x[3] - x[1], len(texto)) for x, texto in linhas), sum(len(t) for _, t in linhas) / 2
+    corpo = next((h for h, n in alturas if (metade := metade - n) <= 0), 0)
+    prosa = _prosa(corrida, g[2] - g[0], corpo, tique)
+    caixa = g
+    for identificacao in identificacoes:
+        caixa = _uniao(caixa, _ate_fim_do_bloco(identificacao, linhas, g[2] + 12))
+    notas = [
+        n for n, texto in fora if 0 <= caixa[1] - n[3] <= 40 and esq <= n[0] <= n[2] <= dir_ and _NOTA.match(texto)
+    ]
+    if notas:
+        caixa = _uniao(caixa, _ate_fim_do_bloco(max(notas, key=lambda n: n[3]), linhas, dir_))
+    for _ in range(2):
+        perto = [
+            x
+            for x, _ in textos
+            if max(esq, g[0] - 40) <= x[0] <= min(dir_, g[2] + 40)
+            and caixa[1] - 30 <= x[1]
+            and x[3] <= (g[3] if titulo_no_topo else caixa[3] + 30)
+            and not any(_contem(p, x, 1) for p in prosa)
+        ]
+        if perto:
+            caixa = [
+                min(caixa[0], min(x[0] for x in perto)),
+                min(caixa[1], min(x[1] for x in perto) - 4),
+                max(caixa[2], max(min(x[2], dir_) for x in perto)),
+                max(caixa[3], max(x[3] for x in perto)),
+            ]
+    return caixa
+
+
+def _expandir(g, moldura, textos, linhas, grupos, fechado=False, tique=lambda: None):
+    """`fechado`: um caminho só cobre o desenho inteiro (o fundo preenchido atrás do gráfico)."""
     if moldura and any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas):
         # Uma moldura que já contém sua identificação não toma o título do próximo quadro como legenda.
         return g, 1
+    identificacoes = [caixa for caixa, texto in linhas if _IDENTIFICADOR.match(texto) and _dentro(g, caixa)]
+    if fechado and identificacoes:
+        # a marcação de figura identificada fica como antes: a parte vizinha sem título (o painel b) ainda se reúne
+        return _no_fundo(g, identificacoes, textos, linhas, grupos, tique), 0
     # Legendas abaixo podem ter a largura e várias linhas da coluna, como em artigos.
     abaixo = [
         caixa
@@ -180,7 +260,7 @@ def _expandir(g, moldura, textos, linhas, grupos):
                 caixa = _uniao(caixa, _uniao(primeiro, segundo))
         return caixa, rotulos
     if moldura:
-        return g, int(any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas))
+        return g, 0
     esq, dir_ = _limites_laterais(g, grupos)
     locais = [(caixa, texto) for caixa, texto in linhas if esq <= caixa[0] <= caixa[2] <= dir_]
     titulos = [
@@ -276,6 +356,8 @@ def _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
     return all(minimo >= 250 for minimo, _ in trecho.getextrema())
 
 
+PROSA_CORPO = 0.85  # da altura do corpo do texto: o trecho numa fonte menor (notas, legenda) não é prosa
+PROSA_LARGURA = 0.5  # fração da largura do fundo: a linha fora dele com essa largura é prosa, não rótulo
 FUNDO_AREA_MIN = 0.02  # fração da página: caminho desse tamanho que envolve só texto ou prosa é fundo de layout
 PROSA_DE_MOLDURA_MIN = 8  # linhas de prosa (5 palavras ou mais) dentro de um caminho para ele ser moldura de página
 FUNDOS_DE_TEXTO_MAX = 6  # faixas (de 2 até esse número) atrás de uma linha de texto cada: acima disso, é gráfico
@@ -430,7 +512,7 @@ def agrupar_figuras(objs, W, H, itens, papeis, tique, fundo=None, grades=()):
     grupos = _com_eixos(
         grupos, [f for f in finos if not any(_contem(m, f, 1) for m in molduras)], tique, 0.03 * area_pagina
     )
-    candidatos = [(g, True, False) for g in molduras]
+    candidatos = [(g, True, False, False) for g in molduras]
     centros = [((x[0] + x[2]) / 2, (x[1] + x[3]) / 2, x[3] - x[1]) for x, _ in textos]
     for g, partes in grupos:
         area = _area(g)
@@ -445,18 +527,19 @@ def agrupar_figuras(objs, W, H, itens, papeis, tique, fundo=None, grades=()):
             )
         ):
             continue  # faixas de cabeçalho, cada uma da altura do texto que está nela: fundo de layout, não figura
+        fechado = any(all(abs(p[k] - g[k]) <= 1 for k in range(4)) for p in partes)
         if area >= 0.03 * area_pagina:
-            candidatos.append((g, False, False))
+            candidatos.append((g, False, False, fechado))
         elif area >= 0.012 * area_pagina and sum(_area(p) >= 0.45 * area for p in partes) >= 3:
-            candidatos.append((g, False, True))
+            candidatos.append((g, False, True, fechado))
     if not candidatos:
         return []
     linhas = _linhas(textos)
-    geometrias = [g for g, _, _ in candidatos]
+    geometrias = [g for g, _, _, _ in candidatos]
     resultado = []
-    for g, moldura, compacto in candidatos:
+    for g, moldura, compacto, fechado in candidatos:
         tique()
-        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias)
+        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias, fechado, tique)
         if not moldura and not rotulos and _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
             continue
         if not compacto or rotulos >= 3:

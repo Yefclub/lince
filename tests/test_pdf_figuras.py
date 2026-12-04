@@ -268,3 +268,132 @@ def test_divisao_em_paineis_custa_linear_em_objetos_e_largura():
 
     assert time.perf_counter() - inicio < 1
     assert [round(a) for a, _ in paineis] == [0, 7200]
+
+
+def _fundo_com_titulo(c, x0, y0):
+    c.setFillColorRGB(0.95, 0.95, 0.95)
+    c.rect(x0, y0, 522 - x0, 539 - y0, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(x0 + 2, 530, "Figure 2. Prevalência por grupo: 2021-2023")
+    c.setFillColorRGB(0.1, 0.2, 0.4)
+    for k, largura in enumerate((300, 310, 220, 290)):
+        c.rect(130, 260 + k * 60, largura, 30, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+
+
+def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinha(tmp_path):
+    """Os boletins do CDC: o título, o gráfico e as notas sobre um fundo preenchido (sem traço), com a prosa logo
+    acima e abaixo. A caixa da linha do título passa do topo do fundo; o recorte fica no fundo, sem o fim curto do
+    parágrafo de cima, o cabeçalho corrido (rótulos curtos em fileira) nem o título da seção de baixo; as notas sem
+    prefixo logo abaixo do fundo, numa fonte menor que a da prosa, entram."""
+    caminho = tmp_path / "fundo-preenchido.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    _linhas(
+        c, 90, 586, ["Prosa da seção que termina logo acima do gráfico, com mais palavras."] * 2, tamanho=10, passo=14
+    )
+    _linhas(c, 90, 562, ["fim do parágrafo."], tamanho=10)
+    for x, texto in ((170, "NCHS Data Brief"), (290, "No. 508"), (350, "Setembro de 2024")):
+        _linhas(c, x, 548, [texto], tamanho=8)
+    _fundo_com_titulo(c, 88, 184)
+    _linhas(c, 90, 195, ["NOTE: estimativas ajustadas por idade.", "SOURCE: pesquisa nacional."], tamanho=6, passo=7)
+    notas = [
+        "¹ Diferença significativa em relação ao grupo de 20 a 39 anos, com p < 0,05 em cada uma das regiões do país.",
+        "² Inclui só a parte reembolsável do crédito, sem os benefícios pagos em espécie aos domicílios mais pobres.",
+    ]
+    _linhas(c, 90, 177, notas, tamanho=6, passo=7)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString(90, 150, "Summary")
+    _linhas(
+        c, 90, 130, ["Fontes de energia renovável cresceram no período, com mais palavras."] * 2, tamanho=10, passo=14
+    )
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 100, 533) and _cobre(caixa, 100, 189) and _cobre(caixa, 300, 171)
+    assert caixa[3] < 546 and caixa[1] > 160
+
+
+def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do_fundo(tmp_path):
+    """O fundo atrás do título e das barras, com a escala à esquerda, a legenda à direita, as categorias (uma longa), o
+    título do eixo sozinho, as notas e a legenda larga embaixo, fora dele: o recorte continua levando os rótulos."""
+    caminho = tmp_path / "rotulos-fora-do-fundo.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    _fundo_com_titulo(c, 108, 220)
+    for k, valor in enumerate(("0", "50", "100", "150")):
+        _linhas(c, 88, 262 + k * 60, [valor], tamanho=7)
+    _linhas(c, 150, 210, ["Grupo A"], tamanho=7)
+    _linhas(c, 300, 210, ["Ensino médio ou menos que isso"], tamanho=7)
+    _linhas(c, 300, 201, ["Percentual"], tamanho=7)
+    _linhas(c, 530, 400, ["Mais de 50 no censo"], tamanho=7)
+    _linhas(c, 200, 168, ["■ Homens de 20 a 39 anos ■ Homens de 40 a 59 anos ■ Homens de 60 anos ou mais"], tamanho=7)
+    nota = [
+        "NOTE: estimativas ajustadas por idade pelo método direto, com a população do censo de 2000 por faixa etária,",
+        "por sexo e por região, com os pesos da amostra e os intervalos de confiança de 95% em cada um dos grupos.",
+        "SOURCE: pesquisa nacional.",
+    ]
+    _linhas(c, 110, 192, nota, tamanho=6, passo=7)
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 90, 263) and _cobre(caixa, 155, 211) and _cobre(caixa, 112, 179) and _cobre(caixa, 330, 186)
+    assert _cobre(caixa, 395, 211) and _cobre(caixa, 305, 202) and _cobre(caixa, 535, 401) and _cobre(caixa, 450, 170)
+
+
+def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(tmp_path):
+    caminho = tmp_path / "legenda-transborda.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    c.setFillColorRGB(0.95, 0.95, 0.95)
+    c.rect(88, 306, 434, 233, fill=1, stroke=0)
+    c.setFillColorRGB(0.1, 0.2, 0.4)
+    for k, largura in enumerate((300, 220, 290)):
+        c.rect(130, 380 + k * 50, largura, 30, fill=1, stroke=0)
+    c.setFillColorRGB(0, 0, 0)
+    legenda = [
+        "Figure 3. Taxa por região, com estimativas ajustadas por idade, por sexo e por grupo",
+        "de escolaridade, com intervalos de confiança de 95% e a fonte da pesquisa domiciliar",
+        "do instituto.",
+    ]
+    _linhas(c, 92, 312, legenda, tamanho=9, passo=11)
+    _linhas(c, 90, 250, ["Prosa da seção seguinte, que começa abaixo da legenda da figura."] * 2, tamanho=10, passo=14)
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 95, 291) and caixa[1] > 262
+
+
+def test_escala_densa_na_margem_da_prosa_continua_no_recorte(tmp_path):
+    """A escala fora do fundo, alinhada à margem do parágrafo que começa logo abaixo do zero: a fonte menor não emenda
+    a escala na prosa."""
+    caminho = tmp_path / "escala-na-margem.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    _fundo_com_titulo(c, 108, 255)
+    _linhas(c, 90, 368, [str(v) for v in range(100, -1, -10)], tamanho=7, passo=11)
+    _linhas(
+        c, 90, 246, ["Prosa da seção seguinte, que começa logo abaixo da escala do gráfico."] * 2, tamanho=10, passo=14
+    )
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 92, 369) and _cobre(caixa, 92, 259) and caixa[1] > 240
+
+
+def test_prosa_fora_do_fundo_custa_linear_nas_linhas():
+    """Oito colunas de 330 linhas curtas na mesma margem, cada uma emendada numa linha larga embaixo: um trecho por
+    margem, não uma passada por linha (eram 14 s por página)."""
+    import time
+
+    from lince.pdf_figuras import _prosa
+
+    corrida = {}
+    for coluna in range(8):
+        x = 10 + coluna * 120
+        corrida[(x, 0, x + 900, 10)] = True
+        for k in range(1, 331):
+            corrida[(x, k * 11, x + 20, k * 11 + 10)] = False
+    inicio = time.perf_counter()
+
+    prosa = _prosa(corrida, 1000, 10, lambda: None)
+
+    assert time.perf_counter() - inicio < 0.5
+    assert len(prosa) == len(corrida)
