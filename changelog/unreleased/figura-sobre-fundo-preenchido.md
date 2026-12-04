@@ -18,4 +18,5 @@ No NCHS Data Brief 508, as figuras 2, 3 e 4 deixam de levar a prosa, e a âncora
 do título, não para o meio do parágrafo vizinho; no relatório do Census, a figura 10 deixa de levar as três colunas de
 texto de cima. O desenho que nenhum caminho cobre inteiro e a moldura continuam como antes. Limites conhecidos: a
 primeira linha recuada do parágrafo logo abaixo do fundo ainda entra no recorte (antes entrava o parágrafo), e numa página
-sem corpo de texto duas linhas largas de notas ou legenda encostadas contam como prosa.
+em que a letra mediana é a das notas ou da legenda (sem corpo de texto, ou dominada por uma tabela ou por rótulos em
+fonte pequena) duas linhas largas de notas ou legenda encostadas contam como prosa e saem do recorte.
