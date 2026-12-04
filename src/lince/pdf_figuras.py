@@ -140,9 +140,17 @@ def _limites_laterais(g, grupos):
     return esq, dir_
 
 
+def _dentro(g, linha):
+    """A linha está no desenho: a caixa dela é a do corpo da fonte, que passa do topo do fundo onde o título encosta;
+    o meio da linha decide."""
+    return g[0] - 1 <= linha[0] <= linha[2] <= g[2] + 1 and g[1] - 1 <= linha[1] and (linha[1] + linha[3]) / 2 <= g[3]
+
+
 def _expandir(g, moldura, textos, linhas, grupos):
-    if moldura and any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas):
-        # Uma moldura que já contém sua identificação não toma o título do próximo quadro como legenda.
+    if any(_IDENTIFICADOR.match(texto) and _dentro(g, caixa) for caixa, texto in linhas):
+        # A figura que já contém sua identificação (a moldura, ou o fundo preenchido atrás do título, do gráfico e das
+        # notas, como nos boletins do CDC) já tem seus limites: não toma o título do próximo quadro como legenda nem a
+        # prosa logo acima ou abaixo como rótulo.
         return g, 1
     # Legendas abaixo podem ter a largura e várias linhas da coluna, como em artigos.
     abaixo = [
@@ -180,7 +188,7 @@ def _expandir(g, moldura, textos, linhas, grupos):
                 caixa = _uniao(caixa, _uniao(primeiro, segundo))
         return caixa, rotulos
     if moldura:
-        return g, int(any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas))
+        return g, 0
     esq, dir_ = _limites_laterais(g, grupos)
     locais = [(caixa, texto) for caixa, texto in linhas if esq <= caixa[0] <= caixa[2] <= dir_]
     titulos = [
