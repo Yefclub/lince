@@ -8,14 +8,20 @@ estrada até a margem da folha, o parque vizinho embaixo, a escala e a legenda. 
 mapa nas bordas ("West Yellowstone Visitor Information Center" pela metade), e o que sobrava embaixo virava dois pedaços
 soltos, com metade da legenda cada um e a última coluna dela em nenhum. Agora a foto com desenho por cima (20 caminhos ou
 mais dentro dela) cresce até os caminhos que saem dela com a maior parte dentro dela, até o rótulo que a borda cortaria e
-até a figura de fora que fica pelo menos pela metade no mapa crescido. A figura vizinha que não é parte dele (os mapas
-de detalhe do topo) para o crescimento daquele lado, já com a margem do recorte, sem levar uma lasca dela.
+até a figura de fora que fica pelo menos pela metade no mapa crescido. Não contam o fio sem largura, a moldura em volta
+da foto e o caminho com mais área em outra foto. A figura vizinha que não é parte dele (os mapas de detalhe do topo)
+para o crescimento daquele lado, já com a margem do recorte, sem levar uma lasca dela, e a parte que esse corte deixaria
+pela metade continua figura própria. O lado que cresceu também para antes da linha de texto vizinha. A foto dentro de um
+painel (as fotos do mapa de detalhe de Mammoth) não cresce: é lida com ele.
 
 Na p. 2, o mapa regional fica por cima do canto do mapa do parque. As duas fotos eram unidas num recorte só, que ainda
 levava a coluna de texto ao lado, cortava o título "Regional Map" e a última linha da legenda. Agora a foto que cobre
-outra em parte (de 10 % a 90 % da menor) é outra figura; as fatias de uma imagem, que se encostam, e o detalhe inteiro
-dentro da foto continuam um recorte só. No recorte de baixo, o canto que a foto desenhada depois cobre sai em branco, e
-o texto nativo desse canto e o título dela não entram na leitura nem servem de lugar para ela.
+outra em parte é outra figura quando cobre pelo menos 10 % da menor, tem o meio fora da de baixo e esconde a área comum:
+a página renderizada ali sai igual sem a foto de baixo. É o que a página mostra, seja qual for o motivo. No NPS, o mapa
+regional é transparente e o do parque é recortado em volta dele. A foto de cima girada ou transparente sobre uma de baixo
+que aparece em volta dela continua no mesmo recorte, assim como as fatias de uma imagem (o mesmo vão no outro eixo, mesmo
+passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de baixo, a figura de cima inteira sai em
+branco, com o título e a moldura, e o texto nativo dela não entra na leitura nem serve de lugar para ela.
 
-O rótulo nativo por cima do mapa que a leitura traz sai do corpo, como o de um desenho. Limite conhecido: o texto nativo
-dos rótulos que a leitura não cobre continua na ordem do extrator, que mistura linhas de rótulos vizinhos.
+Limite conhecido: o texto nativo dos rótulos do mapa continua na ordem do extrator, que mistura linhas de rótulos
+vizinhos.

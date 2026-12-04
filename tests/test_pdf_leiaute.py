@@ -1144,20 +1144,6 @@ def test_mapa_sobre_foto_leva_o_desenho_que_continua_alem_dela(tmp_path):
     assert len(paineis) == 3 and all(d.caixa[1] >= 950 for d in paineis)
 
 
-def test_rotulo_do_mapa_lido_sai_do_corpo(tmp_path):
-    """O rótulo nativo por cima da foto do mapa, quando a leitura o traz, sai do corpo como o de um desenho: o
-    documento não fica com ele duas vezes, e solto no meio do texto."""
-    p = tmp_path / "mapa.pdf"
-    _mapa_sobre_foto(p, "Lago Sereno do Norte")
-
-    def ia(imagem, instrucao):
-        return "Mapa do parque com o Lago Sereno do Norte." if "Lago Sereno" in instrucao else "lido"
-
-    md = Leitor(ia=FuncaoLeitor(ia, "teste"), agrupar=False).ler(p).markdown
-
-    assert md.count("Lago Sereno do Norte") == 1
-
-
 def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
     """NPS, p. 2: o mapa regional fica por cima do canto do mapa do parque. As duas fotos eram unidas num recorte só,
     com o texto da coluna ao lado. Agora são duas figuras, e o canto que a de cima cobre sai em branco no recorte da
@@ -1231,24 +1217,148 @@ def test_mapa_de_baixo_nao_le_o_texto_nem_o_titulo_do_de_cima(tmp_path):
     assert md.index("Parque Nacional da Serra") < md.index("Leitura do parque")
 
 
-@pytest.mark.parametrize(
-    "fotos",
-    [
-        [(60, 300, 480, 100), (60, 400, 480, 100), (60, 500, 480, 100)],  # fatias de uma imagem, encostadas
-        [(60, 300, 480, 300), (300, 420, 120, 80)],  # o detalhe inteiro dentro da foto
-    ],
-)
-def test_fatias_e_detalhe_dentro_da_foto_sao_uma_figura(tmp_path, fotos):
-    """Só a foto que cobre a outra em parte é outra figura: as fatias de uma imagem e o detalhe por cima dela, inteiro
-    dentro dela, continuam um recorte só."""
-    p = tmp_path / "fotos.pdf"
-    c = canvas.Canvas(str(p), pagesize=(612, 792))
+def _fotos(caminho, fotos, recorte=None):
+    """Fotos na ordem de desenho: (x, y, largura, altura, giro em graus, transparente). A transparente é um disco num
+    fundo sem cor. `recorte`: o polígono em que a primeira foto aparece."""
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _linhas(c, 60, 740, ["Relatório anual"], 16, fonte="Helvetica-Bold")
-    for k, (x, y, w, h) in enumerate(fotos):
+    for k, (x, y, w, h, giro, transparente) in enumerate(fotos):
         foto = io.BytesIO()
-        Image.new("RGB", (w // 4, h // 4), (40 * k, 120, 200 - 40 * k)).save(foto, "PNG")
-        c.drawImage(ImageReader(foto), x, y, w, h)
+        if transparente:
+            imagem = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+            imagem.paste((200, 30, 30, 255), (30, 30, 70, 70))
+        else:
+            imagem = Image.new("RGB", (w // 4, h // 4), (40 * k, 120, 200 - 40 * k))
+        imagem.save(foto, "PNG")
+        c.saveState()
+        if recorte and k == 0:
+            borda = c.beginPath()
+            borda.moveTo(*recorte[0])
+            for ponto in recorte[1:]:
+                borda.lineTo(*ponto)
+            borda.close()
+            c.clipPath(borda, stroke=0, fill=0)
+        c.translate(x + w / 2, y + h / 2)
+        c.rotate(giro)
+        c.drawImage(ImageReader(foto), -w / 2, -h / 2, w, h, mask="auto" if transparente else None)
+        c.restoreState()
     _linhas(c, 60, 250, CORPO, 9)
     c.save()
 
+
+@pytest.mark.parametrize(
+    "fotos",
+    [
+        # fatias de uma imagem, encostadas e passando 20 % uma sobre a outra
+        [(60, 300, 480, 100, 0, False), (60, 400, 480, 100, 0, False), (60, 500, 480, 100, 0, False)],
+        [(60, 300, 480, 100, 0, False), (60, 380, 480, 100, 0, False)],
+        [(60, 300, 480, 300, 0, False), (300, 420, 120, 80, 0, False)],  # o detalhe inteiro dentro da foto
+        [(60, 300, 480, 300, 0, False), (440, 420, 120, 80, 0, False)],  # e o que passa da borda, com o meio dentro
+        [(60, 300, 300, 300, 0, False), (340, 560, 200, 200, 0, False)],  # cobre 4 % do canto: só encosta
+        # cobre o canto, mas girada ou transparente: a de baixo aparece em volta do losango ou do disco
+        [(60, 300, 300, 300, 0, False), (300, 500, 200, 200, 30, False)],
+        [(60, 300, 300, 300, 0, False), (280, 480, 200, 200, 0, True)],
+    ],
+)
+def test_foto_que_nao_esconde_o_canto_da_outra_e_parte_dela(tmp_path, fotos):
+    """Só a foto que cobre a outra em parte, com o meio fora dela, e esconde a área comum é outra figura. As fatias de
+    uma imagem, o detalhe por cima, a foto que só encosta e a de cima girada ou transparente, que deixa ver a de baixo,
+    continuam um recorte só: pintar a área comum de branco apagaria o que a página mostra."""
+    p = tmp_path / "fotos.pdf"
+    _fotos(p, fotos)
+
     assert [t.tipo for t in Leitor().preparar(p).tarefas].count("imagem") == 1
+
+
+def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path):
+    """NPS, p. 2: o mapa regional é uma imagem transparente, e o mapa do parque, embaixo, é recortado em volta dele. A
+    área comum só mostra o regional: são duas figuras, e o canto sai em branco no recorte do parque."""
+    p = tmp_path / "fotos.pdf"
+    parque = [(60, 300), (360, 300), (360, 480), (280, 480), (280, 600), (60, 600)]  # sem o canto de cima à direita
+    _fotos(p, [(60, 300, 300, 300, 0, False), (280, 480, 200, 200, 0, True)], recorte=parque)
+
+    fotos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem"), key=lambda t: t.caixa[0])
+
+    assert len(fotos) == 2
+    l, b, r, t = fotos[0].caixa
+    recorte = Image.open(io.BytesIO(fotos[0].imagem)).convert("RGB")
+    x, y = (340 - l) / (r - l) * recorte.width, (t - 560) / (t - b) * recorte.height  # o disco do regional
+    assert recorte.getpixel((int(x), int(y))) == (255, 255, 255)
+
+
+def _cresce(caminhos=(), vistas=(), itens=(), outras=(), por_cima=20):
+    """A foto (100, 100, 500, 500) com `por_cima` caminhos dentro dela, crescida com o desenho que continua fora:
+    devolve a caixa dela e as figuras que sobram."""
+    from types import SimpleNamespace
+
+    from lince import pdf as P
+
+    fotos = [[100, 100, 500, 500], *(list(o) for o in outras)]
+    dentro = [(200 + 5 * k, 200, 210 + 5 * k, 210) for k in range(por_cima)]
+    objs = [(P.c.FPDF_PAGEOBJ_PATH, p) for p in [*dentro, *caminhos]]
+    textos = [SimpleNamespace(text=t, x=x, y=y, width=w, height=10) for t, x, y, w in itens]
+    sobram = P._fotos_com_o_desenho(fotos, [(list(v), False) for v in vistas], objs, textos, 1000, 1000)
+    return [round(v) for v in fotos[0]], [v for v, _ in sobram]
+
+
+@pytest.mark.parametrize(
+    ("entrada", "caixa", "sobram"),
+    [
+        # a estrada com a maior parte dentro leva o mapa até o fim dela; a com a maior parte fora, não
+        ({"caminhos": [(400, 300, 550, 320)]}, [100, 100, 550, 500], []),
+        ({"caminhos": [(450, 300, 600, 320)]}, [100, 100, 500, 500], []),
+        # o fio sem largura, a moldura em volta da foto e a estrada mais dentro de outra foto não contam
+        ({"caminhos": [(300, 450, 300, 600)]}, [100, 100, 500, 500], []),
+        ({"caminhos": [(90, 90, 510, 510)]}, [100, 100, 500, 500], []),
+        ({"caminhos": [(440, 300, 520, 320)], "outras": [(450, 100, 900, 500)]}, [100, 100, 500, 500], []),
+        # sem desenho por cima, é uma foto comum
+        ({"caminhos": [(400, 300, 550, 320)], "por_cima": 19}, [100, 100, 500, 500], []),
+        # a foto dentro de um painel é lida com ele
+        (
+            {"caminhos": [(400, 300, 550, 320)], "vistas": [(90, 90, 520, 520)]},
+            [100, 100, 500, 500],
+            [[90, 90, 520, 520]],
+        ),
+        # a legenda metade dentro é parte do mapa
+        ({"vistas": [(450, 200, 550, 260)]}, [100, 100, 550, 500], []),
+        # a figura vizinha para o mapa antes dela, com a margem, de cada lado, e nunca menor que a foto
+        (
+            {"caminhos": [(420, 300, 560, 302)], "vistas": [(540, 250, 700, 350)]},
+            [100, 100, 534, 500],
+            [[540, 250, 700, 350]],
+        ),
+        (
+            {"caminhos": [(40, 300, 180, 302)], "vistas": [(-100, 250, 60, 350)]},
+            [66, 100, 500, 500],
+            [[-100, 250, 60, 350]],
+        ),
+        (
+            {"caminhos": [(300, 420, 302, 560)], "vistas": [(250, 540, 350, 700)]},
+            [100, 100, 500, 534],
+            [[250, 540, 350, 700]],
+        ),
+        (
+            {"caminhos": [(300, 40, 302, 180)], "vistas": [(250, -100, 350, 60)]},
+            [100, 66, 500, 500],
+            [[250, -100, 350, 60]],
+        ),
+        (
+            {"caminhos": [(420, 300, 560, 302)], "vistas": [(503, 250, 700, 350)]},
+            [100, 100, 500, 500],
+            [[503, 250, 700, 350]],
+        ),
+        # a legenda que esse corte deixaria pela metade continua figura própria
+        (
+            {"vistas": [(300, 460, 400, 540), (100, 530, 500, 700)]},
+            [100, 100, 500, 524],
+            [[300, 460, 400, 540], [100, 530, 500, 700]],
+        ),
+        # o rótulo que a borda corta vai junto; o que fica no meio de outra foto, não
+        ({"itens": [("Entrada Leste", 480, 300, 60)]}, [100, 100, 540, 500], []),
+        ({"itens": [("Entrada Leste", 480, 300, 60)], "outras": [(505, 280, 700, 400)]}, [100, 100, 500, 500], []),
+        # o lado que cresceu para antes da linha de texto ao lado, com a margem
+        ({"caminhos": [(420, 300, 560, 302)], "itens": [("Texto da coluna", 563, 300, 80)]}, [100, 100, 556, 500], []),
+    ],
+)
+def test_mapa_cresce_ate_o_desenho_que_continua_fora_da_foto(entrada, caixa, sobram):
+    assert _cresce(**entrada) == (caixa, sobram)
