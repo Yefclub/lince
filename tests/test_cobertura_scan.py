@@ -318,6 +318,13 @@ def test_rotulo_do_rotulo_entra_mas_a_cadeia_para_ai():
     assert l > 420 - 40  # sem o terceiro
 
 
+def test_rotulo_entra_so_com_as_palavras_no_alcance():
+    """A escala que segue pela página afora entra até onde as duas passadas alcançam, não inteira."""
+    figura = [800, 400, 1600, 1200]
+    escala = [(1500 + 80 * k, 1240, 1520 + 80 * k, 1280, str(k)) for k in range(12)]  # até 2400
+    assert 1600 < _com_rotulos(figura, escala)[2] < 2300
+
+
 def test_titulo_em_maiusculas_acima_do_grafico_e_rotulo_e_a_prosa_nao():
     figura = [400, 600, 2000, 1400]
     titulo = _palavras(700, 520, "PRESSURE DISTRIBUTION OVER THE MODEL")
@@ -380,16 +387,23 @@ def test_legenda_continua_na_entrelinha_e_para_no_corpo_logo_abaixo():
 
 
 def test_legenda_e_a_linha_que_comeca_com_figura_e_numero_mesmo_lido_errado():
-    """ "Figure i0.-" é a figura 10 lida pelo OCR datilografado; "Figure 3 shows that" é a prosa que cita a figura; e o
-    "(a) …" acima da metade da figura é o título do painel, não a legenda dela."""
+    """ "Figure i0.-" é a figura 10 lida pelo OCR datilografado. "Figure 3 shows that" é a prosa que cita a figura, e
+    "figure 3. The", com minúscula, a que continua "… as shown in": o parágrafo fica de fora. O "(a) …" acima da
+    metade da figura é o título do painel, não a legenda dela."""
     figura = [300, 400, 2100, 1400]
-    corpo = [c for k in range(8) for c in _palavras(300, 1450 + 50 * k, _PROSA[:70])]
-    lida_errado = _palavras(300, 1450, "Figure i0.- Results of damping measurements on model configuration 2")
-    lida_errado += _palavras(500, 1500, "vibrating in the first free-free mode at Mach 0.8 and above it")
-    assert _com_rotulos(figura, lida_errado + corpo[24:])[3] >= 1540
 
-    citada = _palavras(300, 1450, "Figure 3 shows that the measured values were higher than those of")
-    assert _com_rotulos(figura, citada + corpo[12:])[3] == 1400
+    def corpo(inicio):
+        return [c for k in range(6) for c in _palavras(300, inicio + 50 * k, _PROSA[:70])]
+
+    lida_errado = _palavras(300, 1450, "Figure i0.- Results of damping measurements on model configuration 2")
+    lida_errado += _palavras(500, 1500, "vibrating in the first free-free mode, with the damper locked and")
+    assert 1540 <= _com_rotulos(figura, lida_errado + corpo(1600))[3] < 1600
+
+    for primeira in (
+        "Figure 3 shows that the measured values were higher than predicted",
+        "figure 3. The measured values were higher than those predicted by",
+    ):
+        assert _com_rotulos(figura, _palavras(300, 1450, primeira) + corpo(1500))[3] == 1400
 
     painel = _palavras(300, 290, "(a) Configuration 1; first mode; average damping ratio")
     painel += _palavras(300, 340, "model frequency, 85 cps; uniform beam frequency, 84 cps.")
@@ -467,6 +481,13 @@ def test_scan_em_duas_colunas_nao_leva_a_coluna_vizinha():
     l, t, r, b = _com_rotulos(figura, legenda + por_linha)
     assert r < 1196 and b >= 1430
     assert _com_rotulos(figura, [(1000, 900, 1060, 940, "0.5")] + por_linha)[2] < 1196
+
+    # quatro colunas de 500 px, calha de 80 px (20 pt): a linha larga tem só calhas, nenhum vão entre palavras
+    colunas = [(100 + 580 * j, 600 + 580 * j) for j in range(1, 4)]
+    vizinhas = [(l, 300 + 50 * k, r, 340 + 50 * k, _PROSA[:34]) for l, r in colunas for k in range(30)]
+    legenda = [(100, 1340, 600, 1380, "Figure 3. Pressure on the nose"), (100, 1390, 400, 1430, "at Mach 0.8.")]
+    l, t, r, b = _com_rotulos([100, 400, 600, 1300], legenda + vizinhas)
+    assert r < 680 and b >= 1430
 
 
 def test_titulo_vertical_do_eixo_entra_sem_juntar_as_linhas_que_cruza():

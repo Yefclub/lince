@@ -2,7 +2,7 @@
 
 import math
 import re
-from itertools import groupby, islice
+from itertools import groupby, islice, pairwise
 from statistics import median
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -209,10 +209,11 @@ DETALHE_CAIXA_ALTA = 3  # alturas de letra (a mediana das caixas da página): a 
 DETALHE_LEGENDA_LINHAS = 10  # linhas de uma legenda, com a primeira: a mais longa dos relatórios escaneados do corpus,
 # a da prancha de fotos da USGS (A a F), tem 8; o teto para o corpo do texto que vem logo depois na mesma entrelinha
 DETALHE_LEGENDAS = 2  # a legenda do painel ("(b) …") e a da figura logo abaixo dela
-# "Figure 3.", "Fig. 3a", "Figura 3 -", "Figure 3 Title", ou "(b) "; o número como o OCR datilografado o lê ("i0" por
-# "10"), seguido de pontuação, do fim ou de maiúscula: "Figure 3 shows that …" é a prosa que cita a figura
+# "Figure 3.", "FIG. 3a", "Figura 3 -", "Figure 3 Title", ou "(b) ": com maiúscula ("… as shown in / figure 3. The" é
+# prosa) e o número como o OCR datilografado o lê ("i0" por "10"), seguido de pontuação, do fim ou de maiúscula
+# ("Figure 3 shows that …" é a prosa que cita a figura)
 _LEGENDA = re.compile(
-    r"^(?:(?i:fig(?:ure|ura)?|gráfico|chart)\.?\s*[-–—]?\s*(?:\d+[a-z]?|[\dIil|][\dOoIil|]*)"
+    r"^(?:(?:F(?i:ig(?:ure|ura)?)|G(?i:ráfico)|C(?i:hart))\.?\s*[-–—]?\s*(?:\d+[a-z]?|[\dIil|][\dOoIil|]*)"
     r"(?=\s*[.:|\-–—]|\s*$|\s+[A-ZÀ-Ý(])|\((?i:[a-z])\)\s)"
 )
 _MINUSCULA = re.compile(r"(?<!\w)[a-zß-ÿ]{3,}(?!\w)")
@@ -223,10 +224,10 @@ def linhas_do_ocr(textos, tique):
     [l, t, r, b, texto, caixas], com as caixas a até quatro alturas de letra uma da outra (a prosa datilografada, a
     legenda com os espaços da máquina de escrever); o trecho é o pedaço dela entre dois vãos de mais de uma altura e de
     mais de DETALHE_VAO_CALHA vezes o vão entre as palavras: a calha entre duas colunas, ou entre duas figuras lado a
-    lado, destoa dele. O vão entre as palavras é o mediano da linha; na linha de poucas caixas (o OCR que dá uma caixa
-    por linha de coluna), o da página, ou meia altura de letra. A caixa de mais de DETALHE_CAIXA_ALTA alturas de letra
-    (o título vertical do eixo) fica sozinha: não junta as linhas que cruza. `textos`: caixas (l, t, r, b, texto) em
-    pixels."""
+    lado, destoa dele. O vão entre as palavras é o mediano entre duas caixas de uma palavra cada, o menor entre o da
+    linha e o da página; sem nenhum (o OCR que dá uma caixa por linha de coluna), meia altura de letra. A caixa de mais
+    de DETALHE_CAIXA_ALTA alturas de letra (o título vertical do eixo) fica sozinha: não junta as linhas que cruza.
+    `textos`: caixas (l, t, r, b, texto) em pixels."""
     if not textos:
         return []
     letra = max(1, median(c[3] - c[1] for c in textos))
@@ -248,20 +249,24 @@ def linhas_do_ocr(textos, tique):
             linha[:4] = [min(l, linha[0]), min(t, linha[1]), max(r, linha[2]), max(b, linha[3])]
             linha[5].append(caixa)
         k = fim
-    vaos = []
+    vaos, entre_palavras = [], []
     for linha in largas:
         tique()
         linha[4] = " ".join(c[4] for c in linha[5]).strip()
         vaos.append([])
+        entre_palavras.append([])
         direita = linha[5][0][2]
-        for c in linha[5][1:]:  # o vão até a caixa, depois da mais à direita até ali
+        for antes, c in pairwise(linha[5]):  # o vão até a caixa, depois da mais à direita até ali
             vaos[-1].append(c[0] - direita)
+            if len(antes[4].split()) == 1 and len(c[4].split()) == 1:
+                entre_palavras[-1].append(c[0] - direita)
             direita = max(direita, c[2])
-    muitos = [v for vs in vaos if len(vs) >= 3 for v in vs]
-    da_pagina = median(muitos) if muitos else letra / 2
+    todos = [v for vs in entre_palavras for v in vs]
+    da_pagina = median(todos) if todos else letra / 2
     trechos = []
-    for linha, vs in zip(largas, vaos, strict=True):
-        calha = max(linha[3] - linha[1], DETALHE_VAO_CALHA * (median(vs) if len(vs) >= 3 else da_pagina))
+    for linha, vs, palavras in zip(largas, vaos, entre_palavras, strict=True):
+        palavra = min(median(palavras), da_pagina) if len(palavras) >= 3 else da_pagina
+        calha = max(linha[3] - linha[1], DETALHE_VAO_CALHA * palavra)
         caixas, inicio = linha[5], 0
         for n in range(1, len(caixas) + 1):
             tique()
