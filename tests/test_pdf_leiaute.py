@@ -1173,6 +1173,7 @@ def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
     assert cor(650, 230) == (255, 255, 255)  # o canto sob a foto do mapa
     verde = (40, 160, 90)
     assert cor(580, 150) == verde and cor(740, 150) == verde  # sob a caixa do mapa, mas à mostra na página
+    assert sum(cor(600 + 90 * 250 / 280, 150)) < 200  # a estrada do mapa por cima da parte à mostra, sem risco branco
 
 
 def _cruzadas(caminho, n):
@@ -1237,15 +1238,24 @@ def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
     assert recorte.getpixel((int(0.2 * recorte.width), int(0.5 * recorte.height)))[1] > 120  # o parque fica
 
 
-def _parque_e_regional(caminho):
+def _parque_e_regional(caminho, recortado=False):
     """NPS, p. 2: o mapa do parque (foto com rios por cima) e, por cima do canto dele, o mapa regional (foto com
-    estradas por cima), cujo título fica acima dele e uma estrada sobe até o título."""
+    estradas por cima), cujo título fica acima dele e uma estrada sobe até o título. `recortado`: como no NPS, o parque
+    é recortado em volta do regional, que tem uma moldura 2 pt fora da foto e o título começando à esquerda dela."""
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _linhas(c, 60, 740, ["Parque Nacional da Serra"], 16, fonte="Helvetica-Bold")
     parque, regional = io.BytesIO(), io.BytesIO()
     Image.new("RGB", (320, 450), (40, 160, 90)).save(parque, "PNG")
     Image.new("RGB", (260, 170), (200, 30, 30)).save(regional, "PNG")
+    c.saveState()
+    if recortado:
+        borda = c.beginPath()
+        for k, ponto in enumerate([(50, 150), (370, 150), (370, 425), (295, 425), (295, 600), (50, 600)]):
+            (borda.lineTo if k else borda.moveTo)(*ponto)
+        borda.close()
+        c.clipPath(borda, stroke=0, fill=0)
     c.drawImage(ImageReader(parque), 50, 150, 320, 450)
+    c.restoreState()
     c.setStrokeColorRGB(0.2, 0.5, 0.9)
     for k in range(25):
         c.line(60 + 8 * k, 170 + 15 * k, 80 + 8 * k, 190 + 15 * k)
@@ -1260,9 +1270,32 @@ def _parque_e_regional(caminho):
         c.line(380 + 6 * k, 440 + 5 * k, 400 + 6 * k, 450 + 5 * k)
     c.line(400, 500, 400, 612)  # a estrada que sobe até o título
     c.line(340, 540, 380, 540)  # e a que vai até a borda do parque, quase toda no canto coberto
+    if recortado:
+        c.setLineWidth(1.5)
+        c.rect(298, 428, 264, 174)
+        c.setLineWidth(1)
     _linhas(c, 340, 520, ["Cidade Azul"], 9)  # no canto que o regional cobre, cortado pela borda do parque
-    _linhas(c, 300, 606, ["Mapa Regional"], 11, fonte="Helvetica-Bold")
+    _linhas(c, 288 if recortado else 300, 606, ["Mapa Regional"], 11, fonte="Helvetica-Bold")
     c.save()
+
+
+def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_dele(tmp_path):
+    """NPS, p. 2: a moldura do mapa regional fica fora da foto dele, onde o mapa do parque é recortado. Ela sai em
+    branco no recorte do parque, com o resto da figura regional; o parque fica."""
+    p = tmp_path / "mapas.pdf"
+    _parque_e_regional(p, recortado=True)
+
+    fotos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem"), key=lambda t: t.caixa[0])
+
+    assert len(fotos) == 2
+    l, b, r, t = fotos[0].caixa
+    recorte = Image.open(io.BytesIO(fotos[0].imagem)).convert("RGB")
+
+    def cor(x, y):
+        return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
+
+    assert cor(298, 500) == (255, 255, 255)  # a moldura
+    assert cor(100, 300) == (40, 160, 90)  # o parque
 
 
 def test_mapa_de_baixo_nao_le_o_texto_nem_o_titulo_do_de_cima(tmp_path):
@@ -1340,13 +1373,13 @@ def test_foto_que_nao_esconde_o_canto_da_outra_e_parte_dela(tmp_path, fotos):
     assert [t.tipo for t in Leitor().preparar(p).tarefas].count("imagem") == 1
 
 
-@pytest.mark.parametrize("x", [280, 279])
-def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path, x):
+@pytest.mark.parametrize(("borda", "x"), [(276, 280), (280, 279)])
+def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(tmp_path, borda, x):
     """NPS, p. 2: o mapa regional é uma imagem transparente, e o mapa do parque, embaixo, é recortado em volta dele. A
     área comum só mostra o regional: são duas figuras, e o canto sai em branco no recorte do parque. Vale também com o
     regional um ponto fora do recorte, que deixa ver uma lasca do parque na borda."""
     p = tmp_path / "fotos.pdf"
-    parque = [(60, 300), (360, 300), (360, 480), (280, 480), (280, 600), (60, 600)]  # sem o canto de cima à direita
+    parque = [(60, 300), (360, 300), (360, borda + 200), (borda, borda + 200), (borda, 600), (60, 600)]  # sem o canto
     _fotos(p, [(60, 300, 300, 300, 0, False), (x, 480, 200, 200, 0, True)], recorte=parque)
 
     fotos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem"), key=lambda t: t.caixa[0])
@@ -1354,8 +1387,12 @@ def test_foto_transparente_sobre_a_outra_recortada_em_volta_dela_e_outra_figura(
     assert len(fotos) == 2
     l, b, r, t = fotos[0].caixa
     recorte = Image.open(io.BytesIO(fotos[0].imagem)).convert("RGB")
-    x, y = (340 - l) / (r - l) * recorte.width, (t - 560) / (t - b) * recorte.height  # o disco do regional
-    assert recorte.getpixel((int(x), int(y))) == (255, 255, 255)
+
+    def cor(px, py):
+        return recorte.getpixel((int((px - l) / (r - l) * recorte.width), int((t - py) / (t - b) * recorte.height)))
+
+    assert cor(340, 560) == (255, 255, 255)  # o disco do regional
+    assert cor(200, 400) != (255, 255, 255)  # o parque fica
 
 
 def _cresce(caminhos=(), vistas=(), itens=(), outras=(), por_cima=20):
