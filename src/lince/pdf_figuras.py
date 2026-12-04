@@ -146,7 +146,32 @@ def _dentro(g, linha):
     return g[0] - 1 <= linha[0] <= linha[2] <= g[2] + 1 and g[1] - 1 <= linha[1] and (linha[1] + linha[3]) / 2 <= g[3]
 
 
-def _no_fundo(g, identificacoes, textos, linhas, grupos):
+def _prosa(corrida, largura, tique):
+    """As linhas de prosa fora do fundo: o trecho de duas linhas ou mais encostadas na mesma margem e na mesma altura
+    (o parágrafo, com o fim curto dele e o título da seção logo acima) que tem uma linha larga fora da nota. A legenda
+    larga sozinha, a escala e as categorias numa fonte menor não são prosa. `corrida`: caixa da linha -> se ela pode
+    ser a linha larga (a nota não). Linear nas linhas da página."""
+    margens, prosa = [], []
+    for x in sorted(corrida, key=lambda x: x[0]):
+        if not margens or x[0] - margens[-1][-1][0] > 3:
+            margens.append([])
+        margens[-1].append(x)
+    for margem in margens:
+        tique()
+        trecho = []
+        for x in sorted(margem, key=lambda x: -x[3]) + [None]:
+            if trecho and x is not None:
+                p = trecho[-1]
+                if p[1] - x[3] <= max(x[3] - x[1], p[3] - p[1]) and abs((x[3] - x[1]) - (p[3] - p[1])) <= 1.5:
+                    trecho.append(x)
+                    continue
+            if len(trecho) >= 2 and any(t[2] - t[0] >= PROSA_LARGURA * largura and corrida[t] for t in trecho):
+                prosa.extend(trecho)
+            trecho = [x]
+    return prosa
+
+
+def _no_fundo(g, identificacoes, textos, linhas, grupos, tique):
     """O fundo preenchido que contém a identificação da figura (o título, o gráfico e as notas, como nos boletins do
     CDC) é o limite dela, como a moldura: a prosa logo acima ou abaixo não é rótulo. Os rótulos de fora (a escala, as
     categorias, a legenda ao lado) ainda entram, como num desenho sem limite, menos a prosa e nada acima de um título
@@ -154,18 +179,8 @@ def _no_fundo(g, identificacoes, textos, linhas, grupos):
     esq, dir_ = _limites_laterais(g, grupos)
     titulo_no_topo = any((i[1] + i[3]) / 2 > (g[1] + g[3]) / 2 for i in identificacoes)
     fora = [(x, texto) for x, texto in linhas if not _contem(g, x, 1)]
-    # a linha larga é prosa, e o parágrafo vai inteiro: a linha encostada na mesma margem (o fim curto do parágrafo,
-    # o título da seção logo acima dele) também
-    prosa = [x for x, texto in fora if x[2] - x[0] >= PROSA_LARGURA * (g[2] - g[0]) and not _NOTA.match(texto)]
-    mudou = True
-    while mudou:
-        mudou = False
-        for x, _ in fora:
-            if x not in prosa and any(
-                abs(x[0] - p[0]) <= 3 and max(x[1] - p[3], p[1] - x[3]) <= max(x[3] - x[1], p[3] - p[1]) for p in prosa
-            ):
-                prosa.append(x)
-                mudou = True
+    corrida = {tuple(x): not _NOTA.match(texto) for x, texto in fora}
+    prosa = _prosa(corrida, g[2] - g[0], tique)
     caixa = g
     for identificacao in identificacoes:
         caixa = _uniao(caixa, _ate_fim_do_bloco(identificacao, linhas, g[2] + 12))
@@ -178,10 +193,10 @@ def _no_fundo(g, identificacoes, textos, linhas, grupos):
         perto = [
             x
             for x, _ in textos
-            if not any(_contem(p, x, 1) for p in prosa)
-            and max(esq, g[0] - 40) <= x[0] <= min(dir_, g[2] + 40)
+            if max(esq, g[0] - 40) <= x[0] <= min(dir_, g[2] + 40)
             and caixa[1] - 30 <= x[1]
             and x[3] <= (g[3] if titulo_no_topo else caixa[3] + 30)
+            and not any(_contem(p, x, 1) for p in prosa)
         ]
         if perto:
             caixa = [
@@ -193,7 +208,7 @@ def _no_fundo(g, identificacoes, textos, linhas, grupos):
     return caixa
 
 
-def _expandir(g, moldura, textos, linhas, grupos, fechado=False):
+def _expandir(g, moldura, textos, linhas, grupos, fechado=False, tique=lambda: None):
     """`fechado`: um caminho só cobre o desenho inteiro (o fundo preenchido atrás do gráfico)."""
     if moldura and any(_IDENTIFICADOR.match(texto) and _contem(g, caixa, 1) for caixa, texto in linhas):
         # Uma moldura que já contém sua identificação não toma o título do próximo quadro como legenda.
@@ -201,7 +216,7 @@ def _expandir(g, moldura, textos, linhas, grupos, fechado=False):
     identificacoes = [caixa for caixa, texto in linhas if _IDENTIFICADOR.match(texto) and _dentro(g, caixa)]
     if fechado and identificacoes:
         # a marcação de figura identificada fica como antes: a parte vizinha sem título (o painel b) ainda se reúne
-        return _no_fundo(g, identificacoes, textos, linhas, grupos), 0
+        return _no_fundo(g, identificacoes, textos, linhas, grupos, tique), 0
     # Legendas abaixo podem ter a largura e várias linhas da coluna, como em artigos.
     abaixo = [
         caixa
@@ -516,7 +531,7 @@ def agrupar_figuras(objs, W, H, itens, papeis, tique, fundo=None, grades=()):
     resultado = []
     for g, moldura, compacto, fechado in candidatos:
         tique()
-        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias, fechado)
+        caixa, rotulos = _expandir(g, moldura, textos, linhas, geometrias, fechado, tique)
         if not moldura and not rotulos and _residuo_sem_tinta(g, molduras, textos, regras, fundo, W, H):
             continue
         if not compacto or rotulos >= 3:

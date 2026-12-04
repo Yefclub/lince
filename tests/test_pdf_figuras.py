@@ -310,7 +310,7 @@ def test_figura_sobre_fundo_preenchido_com_titulo_dentro_nao_leva_a_prosa_vizinh
 
 def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do_fundo(tmp_path):
     """O fundo atrás do título e das barras, com a escala à esquerda, a legenda à direita, as categorias (uma longa), o
-    título do eixo sozinho e as notas embaixo, fora dele: o recorte continua levando os rótulos do gráfico."""
+    título do eixo sozinho, as notas e a legenda larga embaixo, fora dele: o recorte continua levando os rótulos."""
     caminho = tmp_path / "rotulos-fora-do-fundo.pdf"
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _fundo_com_titulo(c, 108, 220)
@@ -320,6 +320,7 @@ def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do
     _linhas(c, 300, 210, ["Ensino médio ou menos que isso"], tamanho=7)
     _linhas(c, 300, 201, ["Percentual"], tamanho=7)
     _linhas(c, 530, 400, ["Mais de 50 no censo"], tamanho=7)
+    _linhas(c, 200, 168, ["■ Homens de 20 a 39 anos ■ Homens de 40 a 59 anos ■ Homens de 60 anos ou mais"], tamanho=7)
     nota = [
         "NOTE: estimativas ajustadas por idade pelo método direto, com a população do censo de 2000 por faixa etária,",
         "por sexo e por região, com os pesos da amostra e os intervalos de confiança de 95% em cada um dos grupos.",
@@ -330,7 +331,7 @@ def test_figura_sobre_fundo_preenchido_leva_escala_categorias_e_notas_de_fora_do
 
     (caixa,) = _desenhos(caminho)
     assert _cobre(caixa, 90, 263) and _cobre(caixa, 155, 211) and _cobre(caixa, 112, 179) and _cobre(caixa, 330, 186)
-    assert _cobre(caixa, 395, 211) and _cobre(caixa, 305, 202) and _cobre(caixa, 535, 401)
+    assert _cobre(caixa, 395, 211) and _cobre(caixa, 305, 202) and _cobre(caixa, 535, 401) and _cobre(caixa, 450, 170)
 
 
 def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(tmp_path):
@@ -353,3 +354,40 @@ def test_legenda_que_comeca_no_fundo_e_continua_abaixo_vai_inteira_sem_a_prosa(t
 
     (caixa,) = _desenhos(caminho)
     assert _cobre(caixa, 95, 291) and caixa[1] > 262
+
+
+def test_escala_densa_na_margem_da_prosa_continua_no_recorte(tmp_path):
+    """A escala fora do fundo, alinhada à margem do parágrafo que começa logo abaixo do zero: a fonte menor não emenda
+    a escala na prosa."""
+    caminho = tmp_path / "escala-na-margem.pdf"
+    c = canvas.Canvas(str(caminho), pagesize=(612, 792))
+    _fundo_com_titulo(c, 108, 255)
+    _linhas(c, 90, 368, [str(v) for v in range(100, -1, -10)], tamanho=7, passo=11)
+    _linhas(
+        c, 90, 246, ["Prosa da seção seguinte, que começa logo abaixo da escala do gráfico."] * 2, tamanho=10, passo=14
+    )
+    c.save()
+
+    (caixa,) = _desenhos(caminho)
+    assert _cobre(caixa, 92, 369) and _cobre(caixa, 92, 259) and caixa[1] > 240
+
+
+def test_prosa_fora_do_fundo_custa_linear_nas_linhas():
+    """Oito colunas de 330 linhas curtas na mesma margem, cada uma emendada numa linha larga embaixo: um trecho por
+    margem, não uma passada por linha (eram 14 s por página)."""
+    import time
+
+    from lince.pdf_figuras import _prosa
+
+    corrida = {}
+    for coluna in range(8):
+        x = 10 + coluna * 120
+        corrida[(x, 0, x + 900, 10)] = True
+        for k in range(1, 331):
+            corrida[(x, k * 11, x + 20, k * 11 + 10)] = False
+    inicio = time.perf_counter()
+
+    prosa = _prosa(corrida, 1000, lambda: None)
+
+    assert time.perf_counter() - inicio < 0.5
+    assert len(prosa) == len(corrida)
