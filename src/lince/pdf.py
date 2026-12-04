@@ -1905,14 +1905,19 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     for o in fotos:
                         pintura.rectangle(em_pixels(o), fill=0)
                     for a, foto, (l0, t0, mostra) in pares:
-                        e = interseccao(_folga(a, MOLDURA_FOLGA), foto)
-                        x0, y0, x1, y1 = (round(v) for v in em_pixels(e))
-                        pedaco = (round(e[0] - l0), round(t0 - e[3]), round(e[2] - l0), round(t0 - e[1]))
-                        if x1 > x0 and y1 > y0 and pedaco[2] > pedaco[0] and pedaco[3] > pedaco[1]:
-                            nao_mostra = ImageChops.invert(mostra.crop(pedaco))
-                            mascara.paste(
-                                255, (x0, y0, x1, y1), nao_mostra.resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST)
-                            )
+                        # na figura de cima também: a linha de pixels na borda da foto de baixo é das duas
+                        for zona in (*de_cima, foto):
+                            e = interseccao(_folga(a, MOLDURA_FOLGA), zona)
+                            x0, y0, x1, y1 = (round(v) for v in em_pixels(e))
+                            pedaco = (round(e[0] - l0), round(t0 - e[3]), round(e[2] - l0), round(t0 - e[1]))
+                            if x1 > x0 and y1 > y0 and pedaco[2] > pedaco[0] and pedaco[3] > pedaco[1]:
+                                # fora da foto de baixo, a máscara recortada sai apagada: nada dela aparece ali
+                                nao_mostra = ImageChops.invert(mostra.crop(pedaco))
+                                mascara.paste(
+                                    255,
+                                    (x0, y0, x1, y1),
+                                    nao_mostra.resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST),
+                                )
                     for a, _, _ in pares:  # por último: a folga do que aparece lascaria a borda da área escondida
                         pintura.rectangle(em_pixels(a), fill=255)
                     (recorte := recorte.copy()).paste((255, 255, 255), (0, 0, *recorte.size), mascara)
@@ -2359,23 +2364,24 @@ def _por_cima(caixa, visivel, regioes, fotos_da_regiao, cobrem, aparece, objs):
 
 
 def _pintado(x, y, por_cima) -> bool:
-    """O ponto sai em branco do recorte de baixo: fica na área que a foto de cima esconde, na foto de baixo perto dela
-    (MOLDURA_FOLGA) onde a foto não aparece (a moldura de cima, mesmo onde a figura de cima não cresceu até ela), ou na
-    figura de cima fora das fotos de baixo (o título). O resto das fotos de baixo fica, com o que está desenhado nelas,
-    mesmo sob a caixa da figura de cima (o mapa crescido que passa sobre elas)."""
+    """O ponto sai em branco do recorte de baixo: fica na área que a foto de cima esconde, perto dela (MOLDURA_FOLGA),
+    na figura de cima ou na foto de baixo, onde a foto de baixo não aparece (a moldura de cima, mesmo onde a figura de
+    cima não cresceu até ela), ou na figura de cima fora das fotos de baixo (o título). O resto das fotos de baixo fica,
+    com o que está desenhado nelas, mesmo sob a caixa da figura de cima (o mapa crescido que passa sobre elas)."""
     de_cima, fotos, pares = por_cima
 
     def em(o):
         return o[0] <= x <= o[2] and o[1] <= y <= o[3]
 
+    na_de_cima = any(map(em, de_cima))
     for a, foto, (l, t, mostra) in pares:
         if em(a):
             return True
-        if em(foto) and em(_folga(a, MOLDURA_FOLGA)):
-            px, py = min(math.floor(x - l), mostra.width - 1), min(math.floor(t - y), mostra.height - 1)
-            if not mostra.getpixel((px, py)):
+        if (na_de_cima or em(foto)) and em(_folga(a, MOLDURA_FOLGA)):
+            px, py = math.floor(x - l), math.floor(t - y)
+            if not (0 <= px < mostra.width and 0 <= py < mostra.height and mostra.getpixel((px, py))):
                 return True
-    return any(map(em, de_cima)) and not any(map(em, fotos))
+    return na_de_cima and not any(map(em, fotos))
 
 
 def _folga(a, d):

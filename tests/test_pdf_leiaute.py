@@ -1248,10 +1248,11 @@ def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
     assert recorte.getpixel((int(0.2 * recorte.width), int(0.5 * recorte.height)))[1] > 120  # o parque fica
 
 
-def _parque_e_regional(caminho, recortado=False):
+def _parque_e_regional(caminho, recortado=False, sobra=0):
     """NPS, p. 2: o mapa do parque (foto com rios por cima) e, por cima do canto dele, o mapa regional (foto com
     estradas por cima), cujo título fica acima dele e uma estrada sobe até o título. `recortado`: como no NPS, o parque
-    é recortado em volta do regional, que tem uma moldura 2 pt fora da foto e o título começando à esquerda dela."""
+    é recortado em volta do regional, que tem uma moldura 2 pt fora da foto e o título começando à esquerda dela.
+    `sobra`: o quanto a foto do parque passa do recorte em cima; no NPS, o topo dela cai entre dois pixels."""
     c = canvas.Canvas(str(caminho), pagesize=(612, 792))
     _linhas(c, 60, 740, ["Parque Nacional da Serra"], 16, fonte="Helvetica-Bold")
     parque, regional = io.BytesIO(), io.BytesIO()
@@ -1264,7 +1265,7 @@ def _parque_e_regional(caminho, recortado=False):
             (borda.lineTo if k else borda.moveTo)(*ponto)
         borda.close()
         c.clipPath(borda, stroke=0, fill=0)
-    c.drawImage(ImageReader(parque), 50, 150, 320, 450)
+    c.drawImage(ImageReader(parque), 50, 150, 320, 450 + sobra)
     c.restoreState()
     c.setStrokeColorRGB(0.2, 0.5, 0.9)
     for k in range(25):
@@ -1288,16 +1289,17 @@ def _parque_e_regional(caminho, recortado=False):
     _linhas(c, 300.5, 460, ["Vila Rosa"], 9)  # começando na borda do canto coberto
     if recortado:
         _linhas(c, 310, 427.5, ["Escala Regional"], 6)  # sobre a moldura, onde o parque não aparece
-    _linhas(c, 288 if recortado else 300, 606, ["Mapa Regional"], 11, fonte="Helvetica-Bold")
+    _linhas(c, 288 if recortado else 300, 608, ["Mapa Regional"], 11, fonte="Helvetica-Bold")
     c.save()
 
 
-def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_dele(tmp_path):
+@pytest.mark.parametrize("sobra", [0, 1.6])
+def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_dele(tmp_path, sobra):
     """NPS, p. 2: a moldura do mapa regional fica fora da foto dele, onde o mapa do parque é recortado. Ela sai em
     branco no recorte do parque, com o resto da figura regional e o texto dela, mesmo do lado em que a figura não
     cresceu até a moldura; o parque fica."""
     p = tmp_path / "mapas.pdf"
-    _parque_e_regional(p, recortado=True)
+    _parque_e_regional(p, recortado=True, sobra=sobra)
 
     fotos = sorted((t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem"), key=lambda t: t.caixa[0])
 
@@ -1309,6 +1311,7 @@ def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_d
         return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
 
     assert cor(298, 500) == cor(330, 428) == (255, 255, 255)  # a moldura, do lado e embaixo
+    assert all(cor(330, 601 + k / 4) == (255, 255, 255) for k in range(8))  # e em cima, na borda da foto do parque
     assert cor(100, 300) == (40, 160, 90)  # o parque
     assert "Escala Regional" not in fotos[0].instrucao and "Escala Regional" in Leitor().ler(p).markdown
 
