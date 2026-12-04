@@ -202,11 +202,19 @@ DETALHE_ALCANCE = 32  # pt em volta da figura: a escala, o título do eixo e a l
 # figura vetorial em pdf_figuras)
 DETALHE_PROSA_LARGURA = 0.5  # da largura da figura: a linha perto dela com essa largura e frase é prosa, não rótulo
 DETALHE_CABECALHO = 0.08  # da altura da região: a linha acima da figura nessa faixa é o cabeçalho corrido, não rótulo
-DETALHE_VAO_CALHA = 3  # vezes o vão mediano entre as palavras da linha: mais que isso é calha (o espaço largo da
-# máquina de escrever fica em menos de 2,5; a calha de 24 pt entre colunas de letra de 10 pt, em 5 ou mais)
-DETALHE_LEGENDA_LINHAS = 6  # linhas de uma legenda, com a primeira
+DETALHE_VAO_CALHA = 3  # vezes o vão entre as palavras: mais que isso é calha (o espaço largo da máquina de escrever
+# fica em menos de 2,5; a calha de 24 pt entre colunas de letra de 10 pt, em 5 ou mais)
+DETALHE_CAIXA_ALTA = 3  # alturas de letra (a mediana das caixas da página): a caixa mais alta é texto vertical ou letra
+# de título, não uma linha de texto
+DETALHE_LEGENDA_LINHAS = 10  # linhas de uma legenda, com a primeira: a mais longa dos relatórios escaneados do corpus,
+# a da prancha de fotos da USGS (A a F), tem 8; o teto para o corpo do texto que vem logo depois na mesma entrelinha
 DETALHE_LEGENDAS = 2  # a legenda do painel ("(b) …") e a da figura logo abaixo dela
-_LEGENDA = re.compile(r"^(?:(?:fig(?:ure|ura)?|gráfico|chart)\.?\s*[-–—]?\s*\d|\([a-z]\)\s)", re.I)  # ou "(b) "
+# "Figure 3.", "Fig. 3a", "Figura 3 -", "Figure 3 Title", ou "(b) "; o número como o OCR datilografado o lê ("i0" por
+# "10"), seguido de pontuação, do fim ou de maiúscula: "Figure 3 shows that …" é a prosa que cita a figura
+_LEGENDA = re.compile(
+    r"^(?:(?i:fig(?:ure|ura)?|gráfico|chart)\.?\s*[-–—]?\s*(?:\d+[a-z]?|[\dIil|][\dOoIil|]*)"
+    r"(?=\s*[.:|\-–—]|\s*$|\s+[A-ZÀ-Ý(])|\((?i:[a-z])\)\s)"
+)
 _MINUSCULA = re.compile(r"(?<!\w)[a-zß-ÿ]{3,}(?!\w)")
 
 
@@ -214,10 +222,17 @@ def linhas_do_ocr(textos, tique):
     """As caixas do OCR na mesma altura viram trechos, [l, t, r, b, texto, caixas, linha]. `linha` é a linha larga,
     [l, t, r, b, texto, caixas], com as caixas a até quatro alturas de letra uma da outra (a prosa datilografada, a
     legenda com os espaços da máquina de escrever); o trecho é o pedaço dela entre dois vãos de mais de uma altura e de
-    mais de DETALHE_VAO_CALHA vezes o vão mediano da linha: a calha entre duas colunas, ou entre duas figuras lado a
-    lado, destoa do espaço entre as palavras. `textos`: caixas (l, t, r, b, texto) em pixels."""
-    por_centro = sorted(textos, key=lambda c: c[1] + c[3])
-    largas, k = [], 0
+    mais de DETALHE_VAO_CALHA vezes o vão entre as palavras: a calha entre duas colunas, ou entre duas figuras lado a
+    lado, destoa dele. O vão entre as palavras é o mediano da linha; na linha de poucas caixas (o OCR que dá uma caixa
+    por linha de coluna), o da página, ou meia altura de letra. A caixa de mais de DETALHE_CAIXA_ALTA alturas de letra
+    (o título vertical do eixo) fica sozinha: não junta as linhas que cruza. `textos`: caixas (l, t, r, b, texto) em
+    pixels."""
+    if not textos:
+        return []
+    letra = max(1, median(c[3] - c[1] for c in textos))
+    altas = [c for c in textos if c[3] - c[1] > DETALHE_CAIXA_ALTA * letra]
+    por_centro = sorted((c for c in textos if c[3] - c[1] <= DETALHE_CAIXA_ALTA * letra), key=lambda c: c[1] + c[3])
+    largas, k = [[*c[:4], c[4], [c]] for c in altas], 0
     while k < len(por_centro):
         _, t, _, b, _ = por_centro[k]
         fim = k + 1
@@ -233,17 +248,24 @@ def linhas_do_ocr(textos, tique):
             linha[:4] = [min(l, linha[0]), min(t, linha[1]), max(r, linha[2]), max(b, linha[3])]
             linha[5].append(caixa)
         k = fim
-    trechos = []
+    vaos = []
     for linha in largas:
+        tique()
         linha[4] = " ".join(c[4] for c in linha[5]).strip()
-        caixas, vaos, direita = linha[5], [], linha[5][0][2]
-        for c in caixas[1:]:  # o vão até a caixa, depois da mais à direita até ali
-            vaos.append(c[0] - direita)
+        vaos.append([])
+        direita = linha[5][0][2]
+        for c in linha[5][1:]:  # o vão até a caixa, depois da mais à direita até ali
+            vaos[-1].append(c[0] - direita)
             direita = max(direita, c[2])
-        calha = max(linha[3] - linha[1], DETALHE_VAO_CALHA * median(vaos)) if vaos else math.inf
-        inicio = 0
+    muitos = [v for vs in vaos if len(vs) >= 3 for v in vs]
+    da_pagina = median(muitos) if muitos else letra / 2
+    trechos = []
+    for linha, vs in zip(largas, vaos, strict=True):
+        calha = max(linha[3] - linha[1], DETALHE_VAO_CALHA * (median(vs) if len(vs) >= 3 else da_pagina))
+        caixas, inicio = linha[5], 0
         for n in range(1, len(caixas) + 1):
-            if n == len(caixas) or vaos[n - 1] > calha:
+            tique()
+            if n == len(caixas) or vs[n - 1] > calha:
                 parte = caixas[inicio:n]
                 trechos.append(
                     [
@@ -308,8 +330,9 @@ def com_rotulos(figura, linhas, tamanho, escala, tique, outras=()):
         return id(linha[6]) not in de_prosa and not cabecalho
 
     def junta(c):
-        # a caixa do OCR é a da fonte invisível, não a da letra no papel: a folga de uma altura cobre a diferença
-        folga = c[3] - c[1]
+        # a caixa do OCR é a da fonte invisível, não a da letra no papel: a folga de uma altura de letra cobre a
+        # diferença (a da caixa, até a mediana: a do título vertical é a altura do eixo)
+        folga = min(c[3] - c[1], passo)
         caixa[:] = [
             min(caixa[0], c[0] - folga),
             min(caixa[1], c[1] - folga / 2),
@@ -317,8 +340,9 @@ def com_rotulos(figura, linhas, tamanho, escala, tique, outras=()):
             max(caixa[3], c[3] + folga / 2),
         ]
 
-    for linha in [x for x in linhas if distancia(x) == 0]:
-        junta(linha)
+    for c in [c for x in linhas if distancia(x) == 0 for c in x[5] if dela(c)]:
+        tique()
+        junta(c)
     for _ in range(2):  # o rótulo do rótulo: o título do eixo depois dos números dele
         rotulos = [x for x in linhas if rotulo(x) and distancia(x) <= alcance]
         for c in [c for x in rotulos for c in x[5] if distancia(c) <= alcance and dela(c)]:

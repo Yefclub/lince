@@ -328,8 +328,28 @@ def test_titulo_em_maiusculas_acima_do_grafico_e_rotulo_e_a_prosa_nao():
 
 
 def test_trecho_que_a_caixa_corta_entra_inteiro():
+    """Mesmo o que passa do alcance dos rótulos: a caixa não corta a linha no meio."""
     figura = [400, 600, 1200, 1400]
-    assert _com_rotulos(figura, _palavras(1000, 900, "Spring support"))[2] >= 1000 + 20 * 14
+    assert _com_rotulos(figura, _palavras(1000, 900, "Spring support of the model at the nose cap"))[2] >= 1860
+
+
+def test_prosa_e_a_linha_larga_com_frase():
+    """A linha curta com palavras minúsculas e a larga sem frase (o título em maiúsculas) são rótulo; a prosa
+    datilografada que a fórmula parte em pedaços continua prosa, pela linha inteira."""
+    figura = [400, 600, 2000, 1400]
+    curta = _palavras(400, 520, "caiu durante todo trimestre")
+    assert _com_rotulos(figura, curta)[1] <= 520
+    larga = _palavras(400, 520, "PRESSURE DISTRIBUTION OVER THE MODEL AT MACH 0.8")
+    assert _com_rotulos(figura, larga)[1] <= 520
+    partida = _palavras(400, 520, "force") + _palavras(600, 520, "F(t)") + _palavras(800, 520, _PROSA[:55])
+    assert _com_rotulos(figura, partida)[1] == 600
+
+
+def test_rotulo_ao_lado_da_figura_fica_fora_da_linha_da_coluna_vizinha_distante():
+    """O rótulo a mais de quatro alturas de letra da prosa da outra coluna não é parte da linha dela."""
+    esquerda = [c for k in range(20) for c in _palavras(100, 300 + 50 * k, _PROSA[:30])]  # até ~700
+    figura = [1100, 400, 2000, 1300]
+    assert _com_rotulos(figura, esquerda + [(980, 800, 1060, 840, "Cp")])[0] <= 980
 
 
 def test_legenda_continua_na_entrelinha_e_para_no_corpo_logo_abaixo():
@@ -359,6 +379,34 @@ def test_legenda_continua_na_entrelinha_e_para_no_corpo_logo_abaixo():
     assert _com_rotulos(figura, painel)[3] >= 1530  # a legenda do painel e a da figura
 
 
+def test_legenda_e_a_linha_que_comeca_com_figura_e_numero_mesmo_lido_errado():
+    """ "Figure i0.-" é a figura 10 lida pelo OCR datilografado; "Figure 3 shows that" é a prosa que cita a figura; e o
+    "(a) …" acima da metade da figura é o título do painel, não a legenda dela."""
+    figura = [300, 400, 2100, 1400]
+    corpo = [c for k in range(8) for c in _palavras(300, 1450 + 50 * k, _PROSA[:70])]
+    lida_errado = _palavras(300, 1450, "Figure i0.- Results of damping measurements on model configuration 2")
+    lida_errado += _palavras(500, 1500, "vibrating in the first free-free mode at Mach 0.8 and above it")
+    assert _com_rotulos(figura, lida_errado + corpo[24:])[3] >= 1540
+
+    citada = _palavras(300, 1450, "Figure 3 shows that the measured values were higher than those of")
+    assert _com_rotulos(figura, citada + corpo[12:])[3] == 1400
+
+    painel = _palavras(300, 290, "(a) Configuration 1; first mode; average damping ratio")
+    painel += _palavras(300, 340, "model frequency, 85 cps; uniform beam frequency, 84 cps.")
+    assert _com_rotulos(figura, painel)[1] == 400
+
+
+def test_legenda_segue_a_entrelinha_dela_depois_da_primeira_linha():
+    """Na página de entrelinha larga, a legenda vem mais apertada: depois da primeira linha, o corpo do texto logo
+    abaixo, na entrelinha da página, fica de fora."""
+    figura = [300, 400, 2100, 1400]
+    corpo = [c for k in range(10) for c in _palavras(300, 1700 + 70 * k, _PROSA[:70])]  # entrelinha de 30 px
+    legenda = _palavras(300, 1440, "Figure 3. Pressure distribution over the model at Mach 0.8 with the")
+    legenda += _palavras(300, 1490, "damper locked and the nose cap removed for the second series of runs")
+    depois = _palavras(300, 1555, _PROSA[:70])  # a 25 px: na entrelinha da página, não na da legenda
+    assert 1530 <= _com_rotulos(figura, corpo + legenda + depois)[3] < 1555
+
+
 def test_legenda_datilografada_em_espaco_duplo_entra_inteira():
     """Na máquina de escrever, a legenda vem em espaço duplo enquanto o texto da página não: a segunda linha dela, uma
     altura e meia abaixo, entra porque nada vem logo depois dela; o rodapé, longe, não."""
@@ -376,11 +424,11 @@ def test_legenda_datilografada_em_espaco_duplo_entra_inteira():
     assert _com_rotulos(figura, so_a_figura[:10] + rodape)[3] < 1580
 
 
-def test_legenda_para_em_seis_linhas_quando_o_corpo_vem_na_mesma_entrelinha():
+def test_legenda_para_em_dez_linhas_quando_o_corpo_vem_na_mesma_entrelinha():
     figura = [300, 400, 2100, 1400]
     textos = _palavras(300, 1440, "Figure 3. Pressure distribution over the model at Mach 0.8 with the")
-    textos += [c for k in range(1, 10) for c in _palavras(300, 1440 + 50 * k, _PROSA[:70])]
-    assert 1440 + 50 * 5 + 40 <= _com_rotulos(figura, textos)[3] < 1440 + 50 * 6 + 40  # a sexta, não a sétima
+    textos += [c for k in range(1, 14) for c in _palavras(300, 1440 + 50 * k, _PROSA[:70])]
+    assert 1440 + 50 * 9 + 40 <= _com_rotulos(figura, textos)[3] < 1440 + 50 * 10 + 40  # a décima, não a 11ª
 
 
 def test_legenda_continua_sem_o_farelo_do_ocr_e_sem_a_linha_que_comeca_antes_dela():
@@ -413,16 +461,37 @@ def test_scan_em_duas_colunas_nao_leva_a_coluna_vizinha():
     ticks = [c for k, y in enumerate(range(600, 1500, 150)) for c in _palavras(1210, y, f"{k}.0")]
     assert _com_rotulos([1200, 600, 2200, 1500], esquerda + ticks)[0] > 1110
 
+    # o OCR que dá uma caixa por linha de coluna: a linha larga tem um vão só, a calha
+    por_linha = [(1196, 300 + 50 * k, 2200, 340 + 50 * k, _PROSA[:52]) for k in range(30)]
+    legenda = [(200, 1340, 1100, 1380, "Figure 3. Pressure distribution on"), (200, 1390, 750, 1430, "the nose.")]
+    l, t, r, b = _com_rotulos(figura, legenda + por_linha)
+    assert r < 1196 and b >= 1430
+    assert _com_rotulos(figura, [(1000, 900, 1060, 940, "0.5")] + por_linha)[2] < 1196
+
+
+def test_titulo_vertical_do_eixo_entra_sem_juntar_as_linhas_que_cruza():
+    """A caixa do título vertical tem a altura do eixo: não junta as linhas da prosa vizinha numa só, e a folga dela é
+    a de uma letra."""
+    esquerda = [c for k in range(40) for c in _palavras(100, 200 + 50 * k, _PROSA[:43])]  # até ~960
+    figura = [1300, 600, 2200, 1400]
+    numeros = [(1280, y, 1340, y + 40, f"{k}.0") for k, y in enumerate(range(620, 1400, 150))]  # cortados
+    titulo = [(1150, 700, 1190, 1300, "PRECIPITATION IN INCHES")]
+
+    assert 1100 <= _com_rotulos(figura, esquerda + numeros + titulo)[0] <= 1150
+    assert 1100 <= _com_rotulos(figura, numeros + titulo)[0] <= 1150
+
 
 def test_graficos_lado_a_lado_ficam_cada_um_com_os_seus_numeros():
+    """Também quando a fileira de números dos dois, no mesmo espaçamento, é um trecho só que as caixas cortam."""
     um, outro = [200, 600, 1100, 1400], [1250, 600, 2150, 1400]  # 150 px (37 pt) entre eles
-    textos = []
-    for f in (um, outro):
-        textos += [(f[0] + 170 * k, 1420, f[0] + 170 * k + 40, 1460, str(2 * k)) for k in range(6)]
-        textos += _palavras(f[0] + 200, 1480, "Tempo (s)")
+    for y in (1420, 1390):
+        textos = []
+        for f in (um, outro):
+            textos += [(f[0] + 170 * k, y, f[0] + 170 * k + 40, y + 40, str(2 * k)) for k in range(6)]
+            textos += _palavras(f[0] + 200, 1480, "Tempo (s)")
 
-    assert _com_rotulos(um, textos, [outro])[2] < 1250
-    assert _com_rotulos(outro, textos, [um])[0] > 1100
+        assert _com_rotulos(um, textos, [outro])[2] < 1250
+        assert _com_rotulos(outro, textos, [um])[0] > 1100
 
 
 def test_figura_que_com_o_texto_passa_do_teto_fica_com_a_caixa_da_tinta():
