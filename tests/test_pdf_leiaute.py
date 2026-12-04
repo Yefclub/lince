@@ -1255,6 +1255,7 @@ def _fotos(caminho, fotos, recorte=None):
         [(60, 300, 480, 300, 0, False), (300, 420, 120, 80, 0, False)],  # o detalhe inteiro dentro da foto
         [(60, 300, 480, 300, 0, False), (440, 420, 120, 80, 0, False)],  # e o que passa da borda, com o meio dentro
         [(60, 300, 300, 300, 0, False), (340, 560, 200, 200, 0, False)],  # cobre 4 % do canto: só encosta
+        [(60, 300, 60, 250, 0, False), (60, 300, 480, 300, 0, False)],  # cobre a de baixo inteira: ela some
         # cobre o canto, mas girada ou transparente: a de baixo aparece em volta do losango ou do disco
         [(60, 300, 300, 300, 0, False), (300, 500, 200, 200, 30, False)],
         [(60, 300, 300, 300, 0, False), (280, 480, 200, 200, 0, True)],
@@ -1262,8 +1263,9 @@ def _fotos(caminho, fotos, recorte=None):
 )
 def test_foto_que_nao_esconde_o_canto_da_outra_e_parte_dela(tmp_path, fotos):
     """Só a foto que cobre a outra em parte, com o meio fora dela, e esconde a área comum é outra figura. As fatias de
-    uma imagem, o detalhe por cima, a foto que só encosta e a de cima girada ou transparente, que deixa ver a de baixo,
-    continuam um recorte só: pintar a área comum de branco apagaria o que a página mostra."""
+    uma imagem, o detalhe por cima, a foto que só encosta, a que cobre a de baixo inteira e a de cima girada ou
+    transparente, que deixa ver a de baixo, continuam um recorte só: pintar a área comum de branco apagaria o que a
+    página mostra."""
     p = tmp_path / "fotos.pdf"
     _fotos(p, fotos)
 

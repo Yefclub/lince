@@ -2451,17 +2451,21 @@ def _area(g):
 FIGURA_MIN = 0.005  # fração da área da página a partir da qual uma foto é figura, e não ícone ou logotipo
 # fração da menor de duas fotos que a outra cobre a partir da qual ela cobre a outra em parte, e não só encosta
 SOBREPOSTA_MIN = 0.1
+# fração da foto de baixo que a de cima cobre a partir da qual a cobre inteira, e não só um canto: a de baixo some (a
+# faixa do quadro sob a foto repetida por cima dele, no EIA)
+ESCONDE_INTEIRA = 0.9
 FATIA_FOLGA = 2  # pt: as fatias de uma imagem têm o mesmo vão no outro eixo, a menos do arredondamento
 
 
 def _cobre_em_parte(baixo, cima) -> bool:
     """A foto `cima` cobre só o canto da foto `baixo` (o mapa regional sobre o mapa do parque, no NPS): cobre pelo menos
-    SOBREPOSTA_MIN da menor e tem o meio fora de `baixo`. O detalhe por cima, com o meio dentro, é parte da foto; as
-    fatias de uma imagem, com o mesmo vão no outro eixo, também, mesmo quando uma passa um pouco sobre a outra."""
+    SOBREPOSTA_MIN da menor, menos que ESCONDE_INTEIRA de `baixo`, e tem o meio fora de `baixo`. O detalhe por cima, com
+    o meio dentro, é parte da foto; as fatias de uma imagem, com o mesmo vão no outro eixo, também, mesmo quando uma
+    passa um pouco sobre a outra."""
     comum = max(0, min(baixo[2], cima[2]) - max(baixo[0], cima[0])) * max(
         0, min(baixo[3], cima[3]) - max(baixo[1], cima[1])
     )
-    if comum < SOBREPOSTA_MIN * (min(_area(baixo), _area(cima)) or 1):
+    if not SOBREPOSTA_MIN * (min(_area(baixo), _area(cima)) or 1) <= comum < ESCONDE_INTEIRA * _area(baixo):
         return False
     if baixo[0] <= (cima[0] + cima[2]) / 2 <= baixo[2] and baixo[1] <= (cima[1] + cima[3]) / 2 <= baixo[3]:
         return False
