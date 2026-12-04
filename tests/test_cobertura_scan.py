@@ -480,6 +480,8 @@ def test_scan_em_duas_colunas_nao_leva_a_coluna_vizinha():
     legenda = [(200, 1340, 1100, 1380, "Figure 3. Pressure distribution on"), (200, 1390, 750, 1430, "the nose.")]
     l, t, r, b = _com_rotulos(figura, legenda + por_linha)
     assert r < 1196 and b >= 1430
+    eixo = [(300 + 170 * k, 2600, 340 + 170 * k, 2640, str(2 * k)) for k in range(6)]  # o passo não é vão de palavra
+    assert _com_rotulos(figura, legenda + por_linha + eixo)[2] < 1196
     assert _com_rotulos(figura, [(1000, 900, 1060, 940, "0.5")] + por_linha)[2] < 1196
 
     # quatro colunas de 500 px, calha de 80 px (20 pt): a linha larga tem só calhas, nenhum vão entre palavras

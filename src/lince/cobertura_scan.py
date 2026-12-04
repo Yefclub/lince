@@ -224,10 +224,10 @@ def linhas_do_ocr(textos, tique):
     [l, t, r, b, texto, caixas], com as caixas a até quatro alturas de letra uma da outra (a prosa datilografada, a
     legenda com os espaços da máquina de escrever); o trecho é o pedaço dela entre dois vãos de mais de uma altura e de
     mais de DETALHE_VAO_CALHA vezes o vão entre as palavras: a calha entre duas colunas, ou entre duas figuras lado a
-    lado, destoa dele. O vão entre as palavras é o mediano entre duas caixas de uma palavra cada, o menor entre o da
-    linha e o da página; sem nenhum (o OCR que dá uma caixa por linha de coluna), meia altura de letra. A caixa de mais
-    de DETALHE_CAIXA_ALTA alturas de letra (o título vertical do eixo) fica sozinha: não junta as linhas que cruza.
-    `textos`: caixas (l, t, r, b, texto) em pixels."""
+    lado, destoa dele. O vão entre as palavras é o mediano entre duas caixas de uma palavra cada, nas linhas com frase
+    (não o passo dos números de um eixo), o menor entre o da linha e o da página; sem nenhum (o OCR que dá uma caixa
+    por linha de coluna), meia altura de letra. A caixa de mais de DETALHE_CAIXA_ALTA alturas de letra (o título
+    vertical do eixo) fica sozinha: não junta as linhas que cruza. `textos`: caixas (l, t, r, b, texto) em pixels."""
     if not textos:
         return []
     letra = max(1, median(c[3] - c[1] for c in textos))
@@ -255,10 +255,10 @@ def linhas_do_ocr(textos, tique):
         linha[4] = " ".join(c[4] for c in linha[5]).strip()
         vaos.append([])
         entre_palavras.append([])
-        direita = linha[5][0][2]
+        direita, de_prosa = linha[5][0][2], len(_MINUSCULA.findall(linha[4])) >= 3
         for antes, c in pairwise(linha[5]):  # o vão até a caixa, depois da mais à direita até ali
             vaos[-1].append(c[0] - direita)
-            if len(antes[4].split()) == 1 and len(c[4].split()) == 1:
+            if de_prosa and len(antes[4].split()) == 1 and len(c[4].split()) == 1:
                 entre_palavras[-1].append(c[0] - direita)
             direita = max(direita, c[2])
     todos = [v for vs in entre_palavras for v in vs]
