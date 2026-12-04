@@ -20,12 +20,13 @@ outra em parte é outra figura quando cobre pelo menos 10 % da menor e menos de 
 baixo e esconde a área comum: a página renderizada ali sai igual sem a foto de baixo. É o que a página mostra, seja qual
 for o motivo. No NPS, o mapa regional é transparente e o do parque é recortado em volta dele. A foto de cima girada ou
 transparente sobre uma de baixo que aparece em volta dela continua no mesmo recorte, assim como as fatias de uma imagem
-(o mesmo vão no outro eixo, mesmo passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de
-baixo, sai em branco a área que a de cima esconde e o resto da figura de cima fora das fotos de baixo (o título, a
-moldura); a parte da foto de baixo que a página mostra fica, mesmo sob a caixa de um mapa crescido. O texto nativo que
-sai em branco não entra na leitura nem serve de lugar para ela. A conferência custa duas renderizações por foto de
-baixo: são até 8 por página, e a página com mais de 100 fotos do tamanho de uma figura deixa todas no mesmo recorte,
-como antes.
+(o mesmo vão no outro eixo, mesmo passando uma sobre a outra) e o detalhe com o meio dentro da foto. No recorte de baixo
+sai em branco o que a página mostra só da figura de cima: a área que a foto dela esconde, o resto da figura fora das
+fotos de baixo (o título, a moldura) e, na foto de baixo a até 6 pt da área escondida, o que ela não mostra (a moldura
+do regional, 4,5 pt fora da foto dele, mesmo do lado em que a figura dele não cresceu até a moldura). O resto das fotos de baixo fica, com o que está desenhado nelas, mesmo sob a caixa
+de um mapa crescido. O texto nativo que sai em branco não entra na leitura nem serve de lugar para ela. A conferência
+custa duas renderizações por foto de baixo: são até 8 por página, e a página com mais de 100 fotos do tamanho de uma
+figura deixa todas no mesmo recorte, como antes.
 
 Limite conhecido: o texto nativo dos rótulos do mapa continua na ordem do extrator, que mistura linhas de rótulos
 vizinhos.

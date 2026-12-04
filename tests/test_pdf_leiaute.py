@@ -1088,12 +1088,14 @@ def test_potencia_e_titulo_numerado_nao_viram_nota(tmp_path):
 def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno", foto_embaixo=False):
     """O mapa do NPS: a foto do relevo com o desenho por cima (rios, estradas), e o desenho continua além dela (a
     estrada até a margem, o parque vizinho embaixo, com a legenda ao lado). No topo, a faixa de mapas de detalhe.
-    `foto_embaixo`: uma foto verde desenhada antes, com o canto de cima sob o mapa e uma estrada dele passando nela."""
+    `foto_embaixo`: uma foto de praia desenhada antes, branca à esquerda e verde à direita, com o canto de cima sob a
+    foto do mapa, o nome na parte branca e uma estrada do mapa passando na verde."""
     c = canvas.Canvas(str(caminho), pagesize=(792, 1224))
     if foto_embaixo:
-        verde = io.BytesIO()
-        Image.new("RGB", (40, 40), (40, 160, 90)).save(verde, "PNG")
-        c.drawImage(ImageReader(verde), 560, 60, 200, 200)
+        praia, imagem = io.BytesIO(), Image.new("RGB", (40, 40), (40, 160, 90))
+        imagem.paste((255, 255, 255), (0, 0, 20, 40))
+        imagem.save(praia, "PNG")
+        c.drawImage(ImageReader(praia), 560, 60, 200, 200)
     imagem = io.BytesIO()
     Image.effect_noise((400, 300), 40).convert("RGB").save(imagem, "PNG")
     c.drawImage(ImageReader(io.BytesIO(imagem.getvalue())), 40, 200, 712, 750)
@@ -1122,7 +1124,7 @@ def _mapa_sobre_foto(caminho, rotulo_no_mapa="Lago Sereno", foto_embaixo=False):
         c.setLineWidth(2)
         c.lines([(600, 400, 690, 120)])
         c.setLineWidth(1)
-        _linhas(c, 570, 100, ["Praia Verde"], 9)  # o nome escrito na foto verde, onde ela aparece
+        _linhas(c, 570, 100, ["Praia Branca"], 9)  # o nome, na parte branca, longe do canto
     _linhas(c, 300, 600, [rotulo_no_mapa], 9)
     for k, rotulo in enumerate(["Fonte Velha", "Vila do Cânion", "Lago Oeste"]):
         x = 30 + 244 * k
@@ -1162,7 +1164,7 @@ def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
     _mapa_sobre_foto(p, foto_embaixo=True)
 
     (foto,) = [t for t in Leitor().preparar(p).tarefas if t.tipo == "imagem" and t.caixa[0] > 500]
-    assert "Praia Verde" in foto.instrucao  # o texto dela, à mostra, vai na leitura dela
+    assert "Praia Branca" in foto.instrucao  # o texto dela, à mostra, vai na leitura dela
 
     l, b, r, t = foto.caixa
     recorte = Image.open(io.BytesIO(foto.imagem)).convert("RGB")
@@ -1171,8 +1173,8 @@ def test_foto_sob_o_mapa_crescido_fica_com_o_que_a_pagina_mostra(tmp_path):
         return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
 
     assert cor(650, 230) == (255, 255, 255)  # o canto sob a foto do mapa
-    verde = (40, 160, 90)
-    assert cor(580, 150) == verde and cor(740, 150) == verde  # sob a caixa do mapa, mas à mostra na página
+    assert cor(740, 150) == (40, 160, 90)  # sob a caixa do mapa, mas à mostra na página
+    assert min(sum(cor(570 + k, 103)) for k in range(50)) < 200  # o nome na parte branca, longe do canto
     assert sum(cor(600 + 90 * 250 / 280, 150)) < 200  # a estrada do mapa por cima da parte à mostra, sem risco branco
 
 
@@ -1215,13 +1217,16 @@ def test_fotos_cruzadas_demais_nao_prendem_a_pagina(tmp_path, monkeypatch):
 def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
     """NPS, p. 2: o mapa regional fica por cima do canto do mapa do parque. As duas fotos eram unidas num recorte só,
     com o texto da coluna ao lado. Agora são duas figuras, e o canto que a de cima cobre sai em branco no recorte da
-    de baixo, que não lê o mapa regional de novo."""
+    de baixo, que não lê o mapa regional de novo. A estrada desenhada sobre o parque junto do canto fica."""
     p = tmp_path / "mapas.pdf"
     c = canvas.Canvas(str(p), pagesize=(612, 792))
     parque, regional = io.BytesIO(), io.BytesIO()
     Image.new("RGB", (320, 420), (40, 160, 90)).save(parque, "PNG")
     Image.new("RGB", (260, 250), (200, 30, 30)).save(regional, "PNG")
     c.drawImage(ImageReader(parque), 50, 150, 320, 420)
+    c.setLineWidth(2)
+    c.line(297, 200, 297, 560)  # a estrada do parque, junto do canto coberto
+    c.setLineWidth(1)
     c.drawImage(ImageReader(regional), 300, 450, 260, 250)  # cobre 13 % dele
     _linhas(c, 60, 760, ["Parque Nacional da Serra"], 16, fonte="Helvetica-Bold")
     _linhas(c, 390, 400, [linha[:40] for linha in CORPO], 9)  # a coluna de texto ao lado
@@ -1235,6 +1240,11 @@ def test_fotos_sobrepostas_em_parte_sao_duas_figuras(tmp_path):
     recorte = Image.open(io.BytesIO(fotos[0].imagem)).convert("RGB")
     x, y = (340 - l) / (r - l) * recorte.width, (t - 520) / (t - b) * recorte.height  # no canto coberto
     assert recorte.getpixel((int(x), int(y))) == (255, 255, 255)
+    # até a borda do canto coberto, onde a foto de baixo aparece logo ao lado
+    x = (300.6 - l) / (r - l) * recorte.width
+    assert recorte.getpixel((int(x), int(y))) == (255, 255, 255)
+    x = (297 - l) / (r - l) * recorte.width
+    assert recorte.getpixel((int(x), int(y))) == (0, 0, 0)  # a estrada fica inteira
     assert recorte.getpixel((int(0.2 * recorte.width), int(0.5 * recorte.height)))[1] > 120  # o parque fica
 
 
@@ -1275,13 +1285,17 @@ def _parque_e_regional(caminho, recortado=False):
         c.rect(298, 428, 264, 174)
         c.setLineWidth(1)
     _linhas(c, 340, 520, ["Cidade Azul"], 9)  # no canto que o regional cobre, cortado pela borda do parque
+    _linhas(c, 300.5, 460, ["Vila Rosa"], 9)  # começando na borda do canto coberto
+    if recortado:
+        _linhas(c, 310, 427.5, ["Escala Regional"], 6)  # sobre a moldura, onde o parque não aparece
     _linhas(c, 288 if recortado else 300, 606, ["Mapa Regional"], 11, fonte="Helvetica-Bold")
     c.save()
 
 
 def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_dele(tmp_path):
     """NPS, p. 2: a moldura do mapa regional fica fora da foto dele, onde o mapa do parque é recortado. Ela sai em
-    branco no recorte do parque, com o resto da figura regional; o parque fica."""
+    branco no recorte do parque, com o resto da figura regional e o texto dela, mesmo do lado em que a figura não
+    cresceu até a moldura; o parque fica."""
     p = tmp_path / "mapas.pdf"
     _parque_e_regional(p, recortado=True)
 
@@ -1294,8 +1308,9 @@ def test_moldura_do_mapa_de_cima_sai_do_recorte_do_de_baixo_recortado_em_volta_d
     def cor(x, y):
         return recorte.getpixel((int((x - l) / (r - l) * recorte.width), int((t - y) / (t - b) * recorte.height)))
 
-    assert cor(298, 500) == (255, 255, 255)  # a moldura
+    assert cor(298, 500) == cor(330, 428) == (255, 255, 255)  # a moldura, do lado e embaixo
     assert cor(100, 300) == (40, 160, 90)  # o parque
+    assert "Escala Regional" not in fotos[0].instrucao and "Escala Regional" in Leitor().ler(p).markdown
 
 
 def test_mapa_de_baixo_nao_le_o_texto_nem_o_titulo_do_de_cima(tmp_path):
@@ -1313,7 +1328,7 @@ def test_mapa_de_baixo_nao_le_o_texto_nem_o_titulo_do_de_cima(tmp_path):
     md = Leitor(ia=FuncaoLeitor(ia, "teste"), agrupar=False).ler(p).markdown
 
     assert len(fotos) == 2 and fotos[0].caixa[2] < 380  # a estrada e o rótulo do regional não esticam o parque
-    assert "Cidade Azul" not in fotos[0].instrucao and "Cidade Azul" in fotos[1].instrucao
+    assert all(nome not in fotos[0].instrucao and nome in fotos[1].instrucao for nome in ("Cidade Azul", "Vila Rosa"))
     assert md.index("Parque Nacional da Serra") < md.index("Leitura do parque") < md.index("Mapa Regional com")
 
 

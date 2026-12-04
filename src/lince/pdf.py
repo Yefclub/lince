@@ -1885,10 +1885,9 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     else None
                 )
                 if por_cima:
-                    from PIL import Image, ImageDraw
+                    from PIL import Image, ImageChops, ImageDraw
 
-                    # a mesma área de `_pintado`, em pixels do recorte: a figura de cima, menos as fotos desta onde
-                    # elas aparecem na página
+                    # a mesma área de `_pintado`, em pixels do recorte
                     mascara = Image.new("L", recorte.size, 0)
                     pintura = ImageDraw.Draw(mascara)
 
@@ -1900,16 +1899,22 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                             (H - o[1]) * fator - box[1],
                         )
 
-                    de_cima, fotos = por_cima
+                    de_cima, fotos, pares = por_cima
                     for o in de_cima:
                         pintura.rectangle(em_pixels(o), fill=255)
-                    for o, onde in fotos:
-                        x0, y0, x1, y1 = (round(v) for v in em_pixels(o))
-                        if onde is None:
-                            pintura.rectangle((x0, y0, x1, y1), fill=0)
-                        elif x1 > x0 and y1 > y0:
-                            mostra = onde[2].resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST)
-                            mascara.paste(0, (x0, y0, x1, y1), mostra)
+                    for o in fotos:
+                        pintura.rectangle(em_pixels(o), fill=0)
+                    for a, foto, (l0, t0, mostra) in pares:
+                        e = interseccao(_folga(a, MOLDURA_FOLGA), foto)
+                        x0, y0, x1, y1 = (round(v) for v in em_pixels(e))
+                        pedaco = (round(e[0] - l0), round(t0 - e[3]), round(e[2] - l0), round(t0 - e[1]))
+                        if x1 > x0 and y1 > y0 and pedaco[2] > pedaco[0] and pedaco[3] > pedaco[1]:
+                            nao_mostra = ImageChops.invert(mostra.crop(pedaco))
+                            mascara.paste(
+                                255, (x0, y0, x1, y1), nao_mostra.resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST)
+                            )
+                    for a, _, _ in pares:  # por último: a folga do que aparece lascaria a borda da área escondida
+                        pintura.rectangle(em_pixels(a), fill=255)
                     (recorte := recorte.copy()).paste((255, 255, 255), (0, 0, *recorte.size), mascara)
                 recorte = de_pe(recorte, rotacao)  # de pé, como a página é exibida
                 ampliada = None
@@ -2327,44 +2332,54 @@ def _fora_das_fotos(objs, papeis, fotos, W, H, itens, fundo, grades):
 RECORTE_MARGEM = 6  # pt em volta da região no recorte: o antisserrilhado e a descendente da última linha
 
 
+# pt em volta da área que a foto de cima esconde em que o que a foto de baixo não mostra também sai do recorte dela: a
+# moldura e o fio da figura de cima, fora da foto dela (a 4,5 pt no mapa regional do NPS)
+MOLDURA_FOLGA = 6
+
+
 def _por_cima(caixa, visivel, regioes, fotos_da_regiao, cobrem, aparece, objs):
     """O que cobre o canto do recorte de uma foto: as figuras de foto cuja foto cobre uma desta em parte e a esconde
     (`_fotos_que_cobrem`; o mapa regional sobre o canto do mapa do parque, no NPS). A figura de cima é lida no recorte
-    dela, e o que é só dela sai em branco deste recorte (`_pintado`). Devolve (as figuras de cima, as fotos desta com
-    onde cada uma aparece na página, de `aparece`, ou None quando aparece na caixa inteira), ou None."""
+    dela, e o que é só dela sai em branco deste recorte (`_pintado`). Devolve (as figuras de cima, as caixas das fotos
+    desta, e de cada par conferido a área escondida, a caixa da foto desta e onde ela aparece), ou None."""
     proprias = fotos_da_regiao.get(id(caixa))
     if not proprias:
         return None
-    de_cima = [
-        g
-        for tp, g in regioes
-        if tp == "imagem"
-        and g is not caixa
-        and g[0] < visivel[2]
-        and g[2] > visivel[0]
-        and g[1] < visivel[3]
-        and g[3] > visivel[1]
-        and any((i, k) in cobrem for i in proprias for k in fotos_da_regiao.get(id(g), ()))
-    ]
-    return (de_cima, [(objs[i][1], aparece.get(i)) for i in proprias]) if de_cima else None
+    de_cima, pares = [], []
+    for tp, g in regioes:
+        if tp != "imagem" or g is caixa:
+            continue
+        if not (g[0] < visivel[2] and g[2] > visivel[0] and g[1] < visivel[3] and g[3] > visivel[1]):
+            continue
+        dela = [(i, k) for i in proprias for k in fotos_da_regiao.get(id(g), ()) if (i, k) in cobrem]
+        if dela:
+            de_cima.append(g)
+            pares += [(interseccao(objs[i][1], objs[k][1]), objs[i][1], aparece[i]) for i, k in dela]
+    return (de_cima, [objs[i][1] for i in proprias], pares) if de_cima else None
 
 
 def _pintado(x, y, por_cima) -> bool:
-    """O ponto sai em branco do recorte de baixo: é da figura de cima (o título, a moldura, a foto dela) e nenhuma foto
-    de baixo aparece nele. A parte da foto de baixo que a página mostra fica, mesmo sob a caixa da figura de cima (o
-    mapa crescido que passa sobre ela), com o que está desenhado em cima dela."""
-    de_cima, fotos = por_cima
-    if not any(o[0] <= x <= o[2] and o[1] <= y <= o[3] for o in de_cima):
-        return False
-    for o, onde in fotos:
-        if o[0] <= x <= o[2] and o[1] <= y <= o[3]:
-            if onde is None:
-                return False
-            l, t, mostra = onde
-            px, py = min(int(x - l), mostra.width - 1), min(int(t - y), mostra.height - 1)
-            if mostra.getpixel((max(px, 0), max(py, 0))):
-                return False
-    return True
+    """O ponto sai em branco do recorte de baixo: fica na área que a foto de cima esconde, na foto de baixo perto dela
+    (MOLDURA_FOLGA) onde a foto não aparece (a moldura de cima, mesmo onde a figura de cima não cresceu até ela), ou na
+    figura de cima fora das fotos de baixo (o título). O resto das fotos de baixo fica, com o que está desenhado nelas,
+    mesmo sob a caixa da figura de cima (o mapa crescido que passa sobre elas)."""
+    de_cima, fotos, pares = por_cima
+
+    def em(o):
+        return o[0] <= x <= o[2] and o[1] <= y <= o[3]
+
+    for a, foto, (l, t, mostra) in pares:
+        if em(a):
+            return True
+        if em(foto) and em(_folga(a, MOLDURA_FOLGA)):
+            px, py = min(math.floor(x - l), mostra.width - 1), min(math.floor(t - y), mostra.height - 1)
+            if not mostra.getpixel((px, py)):
+                return True
+    return any(map(em, de_cima)) and not any(map(em, fotos))
+
+
+def _folga(a, d):
+    return (a[0] - d, a[1] - d, a[2] + d, a[3] + d)
 
 
 FOTO_DO_PAINEL_MIN = 0.9  # fração de uma foto dentro de um painel a partir da qual ela é dele
