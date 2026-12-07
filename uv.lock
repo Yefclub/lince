@@ -486,20 +486,20 @@ wheels = [
 
 [[package]]
 name = "httpcore2"
-version = "2.17.0"
+version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "h11" },
     { name = "truststore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ae/c2/5ceabefc58023fb8d40d16f35e389d6ce1f0641e07852e20b10a17723ada/httpcore2-2.17.0.tar.gz", hash = "sha256:cf652b1f8e892ada4ab189b395c444ca3afbea4cb9a05f9a8359431228c0d040", size = 71463, upload-time = "2026-11-30T15:51:48.882Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/05/38/48d4836fd8711f0ab56f33a4018dcd1a3bea4ba783780c8750f4c2ecbd62/httpcore2-2.18.0.tar.gz", hash = "sha256:b1214ec379c7f96d8c7c587fb4d7fe13489c399899705c2f2d99a1a1051d3e18", size = 72522, upload-time = "2026-12-04T11:08:49.627Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/0b/617a09b1d9c80717d1ab0c48184504504fa39ec784ee070b0f4aa2107f0a/httpcore2-2.17.0-py3-none-any.whl", hash = "sha256:72e3674317e5d6bdfc4ca5ea52e4b05302b0b185f95eecfb7dd9399230c51a6f", size = 86100, upload-time = "2026-11-30T15:51:45.914Z" },
+    { url = "https://files.pythonhosted.org/packages/66/7c/20362d5cb203f5be2b182128967b5fb77dbeb159a5bcda4402468c9b24b0/httpcore2-2.18.0-py3-none-any.whl", hash = "sha256:6e41b9eb2ab5ec4a295cdb5aafe829bc927870fea18c08b68a59e38401727486", size = 87148, upload-time = "2026-12-04T11:08:46.93Z" },
 ]
 
 [[package]]
 name = "httpx2"
-version = "2.17.0"
+version = "2.18.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio", marker = "sys_platform != 'emscripten'" },
@@ -509,9 +509,9 @@ dependencies = [
     { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/65/39/26097287d6ff579ce0e74e5d2e0559bc38cbfe193aa6b816d922ae8ec4c2/httpx2-2.17.0.tar.gz", hash = "sha256:807d9eb393c8d8c20accf33a6a596343dfda6c7cdbcb972ed4163c900dcdf89f", size = 106759, upload-time = "2026-11-30T15:51:50.129Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4b/4d/9ed9d75337432185bb42e00b615ad6054db6a9e09157533cce0cc71ce824/httpx2-2.18.0.tar.gz", hash = "sha256:a979cb9e0b67d5de238b5abb039f5342c2501fd2d09772843947ebe7bc699601", size = 106421, upload-time = "2026-12-04T11:08:50.931Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a6/3c/6112b7c372a84a332db85f208ba31fccf9287d6ca67d6107c454e00ba4f3/httpx2-2.17.0-py3-none-any.whl", hash = "sha256:4345a932391496a082b65929f72260dbc9ce5cd2d21bcb28d00f0569935a6eb1", size = 100259, upload-time = "2026-11-30T15:51:47.481Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/a5/fe74fb4529649e553510ab82feb8108e2994935b52ff7e6afe7188d895ed/httpx2-2.18.0-py3-none-any.whl", hash = "sha256:38208e71fc37da11d103abdcfa47811d3c18eb0f4d1bcab87c7734fc8857e9bf", size = 99738, upload-time = "2026-12-04T11:08:48.333Z" },
 ]
 
 [[package]]
@@ -727,7 +727,7 @@ requires-dist = [
     { name = "msoffcrypto-tool", specifier = ">=6.1,<7" },
     { name = "olefile", specifier = ">=0.47,<1" },
     { name = "openpyxl", specifier = ">=3.1.5,<4" },
-    { name = "pdf-inspector", specifier = "==1.27.1" },
+    { name = "pdf-inspector", specifier = "==1.27.2" },
     { name = "pdfplumber", specifier = ">=0.11.8,<0.12" },
     { name = "pillow", specifier = ">=13" },
     { name = "pypdfium2", specifier = ">=5.14,<6" },
@@ -746,13 +746,13 @@ provides-extras = ["servidor", "redis", "emf"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "httpx2", specifier = ">=2.17.0" },
+    { name = "httpx2", specifier = ">=2.18.0" },
     { name = "jsonschema", specifier = ">=4.26" },
     { name = "openapi-spec-validator", specifier = ">=0.9" },
     { name = "pip-audit", specifier = ">=2.10" },
     { name = "pytest", specifier = ">=9.2" },
     { name = "python-docx", specifier = ">=1.2" },
-    { name = "reportlab", specifier = ">=5.1.2" },
+    { name = "reportlab", specifier = ">=5.1.3" },
     { name = "ruff", specifier = ">=0.17.6" },
 ]
 
@@ -1110,15 +1110,15 @@ wheels = [
 
 [[package]]
 name = "pdf-inspector"
-version = "1.27.1"
+version = "1.27.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3d/af/5bb3fa8153943202f0cfe1c7657b7bb614764b51c51d130d6190f9d2fdc1/pdf_inspector-1.27.1.tar.gz", hash = "sha256:a029ef37919c3457b05859a09028668c5556227eef8dec9d03daec57bce8b424", size = 2143772, upload-time = "2026-11-24T18:01:51.14Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/3e/864bc35e706b9f0ed30d6b909b26fd5fbe7ad69c6ad58bb2a56f8afcd0bd/pdf_inspector-1.27.2.tar.gz", hash = "sha256:e3d37bb5f3abdf5734cdf58f871b69511e886ddcf5f0e7e74203feb3dd6ee844", size = 2144005, upload-time = "2026-12-03T08:13:10.594Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e6/2c/9a2a4922ceb040454b8ff3564814f73c3c67bc775c5af3e16b1b22c80659/pdf_inspector-1.27.1-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:2c48fc4037c842db2fd17044591b9af48602e0654beedda234cfd05704f6d9e2", size = 6374546, upload-time = "2026-11-24T18:01:42.487Z" },
-    { url = "https://files.pythonhosted.org/packages/fa/db/43ca6f769e9169597eb36bc4b017ac3d76ab9130c50391c72c9de5020de0/pdf_inspector-1.27.1-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:d8bbfad9db6ce69968cec9569d3d9a233da61cafe4abafe9a493c6e34f471840", size = 6081013, upload-time = "2026-11-24T18:01:44.356Z" },
-    { url = "https://files.pythonhosted.org/packages/15/be/9468dd86d5edb7ce5addc6ce1e38262bde4861d07e228de844c0b1fdd70c/pdf_inspector-1.27.1-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c61c9ee3862507e9c166fbf538ae5cef14e7be42b715ace01c780a9fee403365", size = 6662398, upload-time = "2026-11-24T18:01:45.779Z" },
-    { url = "https://files.pythonhosted.org/packages/70/4a/db09555521b12c50e29931ae89153e698c3a5d3c883a815f8ea0584e3e40/pdf_inspector-1.27.1-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:85096c1215d53d3a0eadf84dbb8e062d903585577d0b6d67d21e00b357ddad00", size = 6925203, upload-time = "2026-11-24T18:01:47.32Z" },
-    { url = "https://files.pythonhosted.org/packages/81/d5/605448e6698621da4ced051a51165c099e5a97b9fb090ba38a7b1442abd8/pdf_inspector-1.27.1-cp38-abi3-win_amd64.whl", hash = "sha256:c897b9aa4ecce913b532b0a7de100f381f70e7a48b149c074a7c15a0ee53af76", size = 6208798, upload-time = "2026-11-24T18:01:49.725Z" },
+    { url = "https://files.pythonhosted.org/packages/39/13/a17b3853cb7e248fe998e9b9abeb1dd789a3ecc63b88caf90767944a30ec/pdf_inspector-1.27.2-cp38-abi3-macosx_10_12_x86_64.whl", hash = "sha256:07c731d5a257b50b072b32247e78e093f57412345484807f4664475ae374d42a", size = 6369851, upload-time = "2026-12-03T08:13:02.349Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/8d/52c480e72d44d4fe47aff38bd0158362337a03892516e8e3783821abdbe7/pdf_inspector-1.27.2-cp38-abi3-macosx_11_0_arm64.whl", hash = "sha256:c4645a1cd711717004adec312be4ce3bd827634c9d46b861e8c75fbca3b3d3c3", size = 6075505, upload-time = "2026-12-03T08:13:04.057Z" },
+    { url = "https://files.pythonhosted.org/packages/30/27/f35fa55e0bb4c66a6a1fde91efc9fc2285c84bb583b8651ffe7dbe75b127/pdf_inspector-1.27.2-cp38-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:e86c4e55a63608a2d94ffff3cc562eb03427b9415d34ff5afa8689362c1b1f8c", size = 6657562, upload-time = "2026-12-03T08:13:05.912Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/10/c63e0ecac32f0d1d92c70d0a6abae67d643d36c67ccb929852c32462589e/pdf_inspector-1.27.2-cp38-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:2da8c47325399a83a386f66f33f1dc1a5a44b6c845e1cb6d1c863540005a1b81", size = 6921734, upload-time = "2026-12-03T08:13:07.475Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/29/646e7cee25752b74dbeb43f4236b0ac2fb367527b90044ad84f2c1becf2a/pdf_inspector-1.27.2-cp38-abi3-win_amd64.whl", hash = "sha256:b733695b320df12b24fcae9dce2617452e250c4d4a67d607116952aae0681453", size = 6202731, upload-time = "2026-12-03T08:13:09.113Z" },
 ]
 
 [[package]]
@@ -1729,15 +1729,15 @@ wheels = [
 
 [[package]]
 name = "reportlab"
-version = "5.1.2"
+version = "5.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "charset-normalizer" },
     { name = "pillow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c8/b8/9fa1c49fbc6fb9f4c9f2445123af346792b7fef220152004b13ec51b37ee/reportlab-5.1.2.tar.gz", hash = "sha256:2d2785281fc435e39fb33eee7f8c10b10ffee626dad9de360310390aacaf2f38", size = 3794521, upload-time = "2026-11-25T16:08:24.398Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c0/03/60e7eff172e60f468638dc1c025e379dcca36c045ba2f12ad75b6a5fe410/reportlab-5.1.3.tar.gz", hash = "sha256:8e6a2d0fb4841072f214a147dcc4ea639e8e276f34e9742fbd1028495bd7aa6a", size = 3789869, upload-time = "2026-12-01T09:55:11.19Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/bb/603afbaa72589bd9519bef5d631c099407a6853465814e6a22b77a7b12d3/reportlab-5.1.2-py3-none-any.whl", hash = "sha256:8ec602de18aff4db94f3b5846f877e66edbcb42969c4100b2ae5dd69a7f3e84e", size = 2017267, upload-time = "2026-11-25T16:07:57.882Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/83/2aad21e8b33e2a3e04e20cf2b3d59bbd5951fce9e35a7818618f0b0a65ae/reportlab-5.1.3-py3-none-any.whl", hash = "sha256:1e2f6879aa1c62c329620f2658204a2bf48dd4203d03d2b221b43aa466deb372", size = 2017595, upload-time = "2026-12-01T09:55:08.624Z" },
 ]
 
 [[package]]

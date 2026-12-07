@@ -7,7 +7,7 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
   "firecrawl-anydoc==0.2.5",   # MIT — Office, ODF, RTF, EPUB, CSV, legados
-  "pdf-inspector==1.27.1",     # MIT — texto e tabelas do PDF, posições
+  "pdf-inspector==1.27.2",     # MIT — texto e tabelas do PDF, posições
   "pdfplumber>=0.11.8,<0.12",  # MIT (pdfminer.six MIT) — células da tabela pelas linhas de grade desenhadas no PDF
   "pypdfium2>=5.14,<6",        # Apache-2.0/BSD-3 — objetos da página, recorte, renderização
   "openpyxl>=3.1.5,<4",        # MIT — imagens e gráficos de XLSX
@@ -36,9 +36,9 @@ emf = ["metafile-render>=0.4.2,<0.5 ; python_full_version < '3.15'"]
 # só desenvolvimento e CI (não vão para a imagem); versões travadas no uv.lock e atualizadas pelo Dependabot
 dev = [
   "pytest>=9.2",
-  "reportlab>=5.1.2",
+  "reportlab>=5.1.3",
   "python-docx>=1.2",
-  "httpx2>=2.17.0",
+  "httpx2>=2.18.0",
   "jsonschema>=4.26",
   "openapi-spec-validator>=0.9",
   "ruff>=0.17.6",
