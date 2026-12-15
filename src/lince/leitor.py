@@ -35,7 +35,7 @@ from .pdf import PIXELS_IMAGEM_MAX, de_pe, pagina_visivel, planejar_pdf
 from .pdf import imagens_das_paginas as paginas_em_png
 from .protecao import DocumentoProtegido, aberto, formato_protegido
 from .provedores import LeitorVisual
-from .tipos import Cobertura, Plano, PrazoEsgotado, Resultado, Uso
+from .tipos import Cobertura, Plano, PrazoEsgotado, RespostaIA, Resultado, Uso
 
 TEXTO = {".txt", ".md", ".json", ".yaml", ".yml", ".tex", ".xml"}
 IMAGEM = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
@@ -239,7 +239,7 @@ class Leitor:
             for t in tarefas:
                 arquivo = f"{pasta}/ia/{t['id']}.png"
                 img = Path(arquivo).read_bytes()
-                instr = instrucao(t, self.prompt, faixas)
+                instr = instrucao(t, self.prompt, faixas, localizacao=plano["tipo"] == "office")
                 with Image.open(arquivo) as im:
                     w, h = im.size
                 if imagens_em is not None:  # uma imagem por vez na memória
@@ -302,23 +302,23 @@ class Leitor:
             if _vencido():
                 raise PrazoEsgotado
             img = Path(f"{pasta}/ia/{t['id']}.png").read_bytes()
-            instr = instrucao(t, self.prompt, faixas)
+            instr = instrucao(t, self.prompt, faixas, localizacao=plano["tipo"] == "office")
             # a chave é o que muda a resposta: imagem, instrução, modelo e versão do prompt (não a versão do pacote,
             # senão cada release leria e pagaria tudo de novo)
             k = chave(img, instr, getattr(self.ia, "identidade", self.ia.modelo), VERSAO_PROMPT)
             if com_cache and (txt := self._cache_obter(k)) is not None and resposta_aproveitavel(plano, t["id"], txt):
-                return t["id"], txt, Uso(self.ia.modelo, cache=True, tarefa=t["id"]), True
+                return RespostaIA(txt, Uso(self.ia.modelo, cache=True, tarefa=t["id"])), True
             r = self.ia.ler(img, instr)
-            if com_cache and resposta_aproveitavel(plano, t["id"], r.texto):
+            if com_cache and not getattr(r, "pendencia", None) and resposta_aproveitavel(plano, t["id"], r.texto):
                 self._cache_guardar(k, r.texto)
             r.uso.tarefa = t["id"]
-            return t["id"], r.texto, r.uso, False
+            return r, False
 
         with ThreadPoolExecutor(self.concorrencia) as ex:
             futuros = {ex.submit(contextvars.copy_context().run, um, t): t for t in tarefas}  # o prazo vai junto
             for f, t in futuros.items():
                 try:
-                    tid, txt, uso, veio_do_cache = f.result()
+                    resp, veio_do_cache = f.result()
                 except PrazoEsgotado:
                     cobertura.pendentes.append(f"{t['id']}: prazo esgotado")
                     continue
@@ -326,7 +326,11 @@ class Leitor:
                     cobertura.pendentes.append(f"{t['id']}: {type(e).__name__}: {str(e)[:120]}")
                     continue
                 acertos_cache += veio_do_cache
-                respostas[tid] = txt
+                uso = resp.uso
+                if pendencia := getattr(resp, "pendencia", None):
+                    cobertura.pendentes.append(f"{t['id']}: {pendencia}")
+                else:
+                    respostas[t["id"]] = resp.texto
                 usos.append(uso)
                 if uso.cache:
                     cobertura.leituras_cache += 1
@@ -373,6 +377,8 @@ class Leitor:
         if not alvos:
             return []
         usos, preparados = [], []
+        # A função de dois argumentos recebe a ampliação inteira em uma imagem, na mesma chamada.
+        dividir = getattr(self.ia, "aceita_extras", True)
         with PDFIUM:  # aberto uma vez só: um PDF danificado não reconstrói a tabela de referências a cada recorte
             doc = pdfium.PdfDocument(caminho)
         try:
@@ -381,7 +387,7 @@ class Leitor:
                     break
                 with PDFIUM:  # uma renderização por vez: outro PDF entra entre elas (a trava é justa)
                     img = _ampliada(doc, t)
-                preparados.append((t, _recortes_ampliados(img, io)))  # o recorte e o PNG, fora da trava
+                preparados.append((t, _recortes_ampliados(img, io, dividir)))  # o recorte e o PNG, fora da trava
         finally:
             with PDFIUM:  # fechado dentro da trava, mesmo com exceção: o finalizador da PDFium não roda fora dela
                 doc.close()
@@ -398,20 +404,25 @@ class Leitor:
             )
             resp = self.ia.ler(partes[0], instr, extras=partes[1:])
             resp.uso.tarefa = t["id"] + ":zoom"
-            return t["id"], resp
+            return resp
 
         relidos = 0
         with ThreadPoolExecutor(self.concorrencia) as ex:
-            for f in [ex.submit(contextvars.copy_context().run, um, item) for item in preparados]:
+            futuros = {ex.submit(contextvars.copy_context().run, um, item): item[0]["id"] for item in preparados}
+            for f, tid in futuros.items():
                 try:
-                    tid, resp = f.result()
+                    resp = f.result()
                 except PrazoEsgotado:
                     continue  # a 1ª leitura fica valendo
                 except Exception as e:  # noqa: BLE001 — a 1ª leitura fica valendo
-                    cobertura.pendentes.append(f"zoom: {type(e).__name__}: {str(e)[:100]}")
+                    cobertura.pendentes.append(f"{tid}:zoom: {type(e).__name__}: {str(e)[:100]}")
                     continue
-                if resp.texto.strip():
+                if pendencia := getattr(resp, "pendencia", None):
+                    cobertura.pendentes.append(f"{resp.uso.tarefa}: {pendencia}")
+                elif resp.texto.strip():
                     R[tid] = resp.texto
+                else:
+                    cobertura.pendentes.append(f"{resp.uso.tarefa}: resposta vazia da IA")
                 usos.append(resp.uso)
                 cobertura.leituras_ia += 1
                 relidos += 1
@@ -438,9 +449,13 @@ def _ampliada(doc, t):
         page.close()
 
 
-def _recortes_ampliados(img, io):
+def _recortes_ampliados(img, io, dividir):
     """O recorte ampliado (`_ampliada`) fatiado para caber no limite do provedor, em PNG. Sem a PDFium: roda fora da
     trava."""
+    if not dividir:
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return [buf.getvalue()]
     partes, n = [], max(1, -(-max(img.width, img.height) // 1500))
     for k in range(n):
         if img.height >= img.width:
@@ -591,7 +606,8 @@ def _resultado(pasta, plano, respostas, cobertura, usos, conferir_vazias):
     lidos = distribuir_lotes(plano, respostas)
     if imagens := _imagens(plano, lidos):
         r.estrutura["imagens"] = imagens
-    if plano["tipo"] == "pdf" and (visuais := _paginas_visuais(plano, lidos, cobertura.pendentes)):
+    por_tarefa = {}
+    if plano["tipo"] == "pdf" and (visuais := _paginas_visuais(plano, lidos, cobertura.pendentes, por_tarefa)):
         r.estrutura["paginas_visuais"] = visuais
     if posicoes.get("leituras") is not None:  # sem as posições confirmadas, a lista sairia com trechos errados
         try:
@@ -609,6 +625,9 @@ def _resultado(pasta, plano, respostas, cobertura, usos, conferir_vazias):
                 "blocos da estrutura não montados: %s: %s", type(e).__name__, str(e)[:200]
             )
         else:
+            for bloco in lista:
+                if avisos := por_tarefa.get(bloco.get("tarefa")):
+                    bloco["conferencias"] = avisos
             r.estrutura["blocos"] = lista
             if cortada:
                 r.estrutura["blocos_cortados"] = True
@@ -620,7 +639,7 @@ def _resultado(pasta, plano, respostas, cobertura, usos, conferir_vazias):
 _MOTIVO_PAGINA = {"escaneada": "escaneada", "texto nativo corrompido": "texto_corrompido"}  # o resto é matemática
 
 
-def _paginas_visuais(plano, lidos, pendentes=None) -> list[dict]:
+def _paginas_visuais(plano, lidos, pendentes=None, por_tarefa=None) -> list[dict]:
     """As páginas do PDF em que o Markdown traz uma transcrição feita pela IA no lugar do que se vê, para quem
     responde decidir quando mandar a imagem da página ao modelo: o que havia nela (`conteudo`: imagem, desenho,
     tabela, fórmula, ou a página inteira escaneada, de texto corrompido ou de matemática densa) e o que a leitura
@@ -647,10 +666,16 @@ def _paginas_visuais(plano, lidos, pendentes=None) -> list[dict]:
         else:
             ancora = originais.get(leitor, {}).get("ancora", "")
             ref = referencias.get(posicao["pagina"]) if posicao["modo"] == "pagina" else potencias(ancora)
-            for alerta, motivo in avisos_transcricao(texto, ancora, ref).items():
+            linhas = originais.get(leitor, {}).get("linhas_campos", "")
+            for alerta, motivo in avisos_transcricao(texto, ancora, ref, linhas=linhas).items():
+                if por_tarefa is not None:
+                    por_tarefa.setdefault(posicao["id"], []).append(alerta)
                 if pendentes is not None:
                     pendentes.append(f"página {numero}, {leitor}: {motivo}")
-                conferencias.add(alerta)
+                # O enum de conferências da página é fechado no contrato v1. Os novos motivos
+                # ficam no bloco correspondente e na pendência que já identifica a página.
+                if alerta in ("expoente_divergente", "condicao_visual"):
+                    conferencias.add(alerta)
             if "≈" in texto and posicao["modo"] != "formula":  # na fórmula, ≈ é o símbolo, não estimativa
                 alertas.add("estimado")
             if "[ilegível]" in texto or "[illegible]" in texto:

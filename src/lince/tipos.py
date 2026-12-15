@@ -25,6 +25,7 @@ class PrazoEsgotado(Exception):
 class RespostaIA:
     texto: str
     uso: Uso
+    pendencia: str | None = None  # leitura interrompida: conta o consumo, sem aproveitar nem guardar o texto
 
 
 @dataclass

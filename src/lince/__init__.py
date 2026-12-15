@@ -11,6 +11,7 @@ metadados corporativos e proteção contra texto oculto e prompt injection.
 
 from ._prazo import prazo_restante
 from .cache import CacheDisco, CacheMemoria, CacheRedis
+from .evidencia import citacao_visual, reler_bloco
 from .leitor import VERSAO as __version__
 from .leitor import FormatoNaoSuportado, Leitor, imagens_das_paginas, ler
 from .protecao import DocumentoProtegido, SenhaIncorreta
@@ -24,6 +25,8 @@ __all__ = [
     "SenhaIncorreta",
     "ler",
     "imagens_das_paginas",
+    "citacao_visual",
+    "reler_bloco",
     "OpenAICompativel",
     "FuncaoLeitor",
     "LeitorVisual",

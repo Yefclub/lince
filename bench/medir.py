@@ -11,6 +11,7 @@ import argparse
 import datetime
 import hashlib
 import io
+import re
 import sys
 import tempfile
 import threading
@@ -42,7 +43,7 @@ def faturas(pasta, n=12):
     from reportlab.pdfgen import canvas
 
     p = pasta / "faturas.pdf"
-    c = canvas.Canvas(str(p), pagesize=A4)
+    c = canvas.Canvas(str(p), pagesize=A4, invariant=1)
     for k in range(n):
         c.setFont("Helvetica-Bold", 14)
         c.drawString(60, 800, "Empresa X - Fatura de serviço")
@@ -61,6 +62,24 @@ def faturas(pasta, n=12):
         c.showPage()
     c.save()
     return p
+
+
+def conferir_faturas(md, n=12):
+    """Confere o vínculo entre cada valor e a fatura da página, inclusive a ordem e as repetições."""
+    paginas = re.split(r"<!-- página \d+ · [^\n]*-->", md)[1:]
+    if len(paginas) != n:
+        return 0
+    certas = 0
+    for k, pagina in enumerate(paginas):
+        campos = (
+            f"Fatura nº {1000 + k} Cliente: Transportadora {k + 1} Ltda Vencimento: {10 + k}/12/2026 "
+            f"Valor total: R$ {1500 + 37 * k},00 Pedido de compra {7700 + k} referente ao frete {k + 3}"
+        )
+        texto = " ".join(pagina.split())
+        rotulos = ("Fatura nº", "Cliente:", "Vencimento:", "Valor total:", "Pedido de compra")
+        if texto.endswith(" " + campos) and all(texto.count(r) == 1 for r in rotulos):
+            certas += 1
+    return certas
 
 
 def longo(pasta, paginas):
@@ -233,7 +252,7 @@ def medir(rapido=False):
 
         def lote():
             r = lince.ler(arq_faturas)
-            n = r.markdown.count("Valor total")
+            n = conferir_faturas(r.markdown)
             return f"{n}/12 faturas no texto, rodapé com a folha nos metadados", n == 12 and "folha" not in r.markdown
 
         def pdf_longo():

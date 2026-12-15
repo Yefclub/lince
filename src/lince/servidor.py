@@ -30,15 +30,17 @@ from datetime import UTC, datetime
 from importlib.resources import files
 from pathlib import Path
 
+from prometheus_client import CONTENT_TYPE_LATEST
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import antivirus, memoria, paralelo, protecao
+from . import antivirus, campos, memoria, paralelo, protecao
 from . import codigo as codigo_doc
 from .cache import CacheComEscopo, CacheRedis
+from .codigo import xlsx
 from .leitor import FORMATOS, VERSAO, Leitor, pendencias_do_teto
 from .limites import (
     DETALHES_EMBUTIDOS_POR_SESSAO,
@@ -50,6 +52,7 @@ from .limites import (
     TAREFAS_POR_SESSAO,
     DocumentoRecusado,
 )
+from .operacao import Metricas
 from .pdf import ROTULO
 from .provedores import OpenAICompativel
 
@@ -208,6 +211,7 @@ class Servico:
         # instantes das senhas erradas na janela, por (cliente, sha256 do arquivo) e por (cliente, "") para o token
         self.senhas_erradas: dict[tuple[str, str], deque] = {}
         self.trava = threading.Lock()
+        self.metricas: dict[str, Metricas] = {}
         self.fila = Fila(self._ler, DOCS_SIMULTANEOS)
         self.montagens = Fila(lambda trabalho: trabalho(), MONTAGENS_SIMULTANEAS)
         self.decifracoes = Fila(lambda trabalho: trabalho(), DECIFRACOES_SIMULTANEAS)
@@ -225,6 +229,13 @@ class Servico:
             if any(hmac.compare_digest(dado, t.encode()) for t in self.tokens):
                 return _identidade(m.group(1).strip())
         raise Problema(401, "nao-autorizado", "Token ausente ou inválido", cabecalhos={"WWW-Authenticate": "Bearer"})
+
+    def registro(self, cliente: str) -> Metricas:
+        """Só para um cliente já autenticado. Um conjunto de contadores por token configurado."""
+        with self.trava:
+            if cliente not in self.metricas:
+                self.metricas[cliente] = Metricas()
+            return self.metricas[cliente]
 
     def segredo(self, cliente: str) -> bytes:
         """Chave que sela o plano do modo tarefas para um cliente, derivada do segredo do servidor: quem chama não a
@@ -292,6 +303,10 @@ class Servico:
     # ---------------------------------------------------------------- leitura
     def _ler(self, doc):
         sessao = doc["sessao"]
+        registro = self.registro(sessao["cliente"])
+        registro.fila.dec()
+        agora = time.monotonic()
+        registro.espera.observe(agora - doc["enfileirado"])
         estado, reservadas = "falhou", {}
         rotulo = ROTULO.set(f" (sessão {sessao['id']}, documento {doc['id']})")  # na linha de log da fase 1 do PDF
         try:
@@ -332,7 +347,13 @@ class Servico:
                 return
             leitor = Leitor(ia=sessao["ia"], esforco=sessao["esforco"], cache=cache)
             r = leitor.ler(doc["arquivo"], prazo=sessao.get("prazo"))
-            doc["resultado"] = _resultado_api(r)
+            doc["resultado"] = _resultado_api(r, sessao.get("esquema"))
+            if faixa := sessao.get("faixa"):
+                try:
+                    doc["resultado"]["intervalo"] = xlsx.ler_intervalo(Path(doc["arquivo"]).read_bytes(), *faixa)
+                except Exception as e:  # noqa: BLE001 — o intervalo complementa a leitura, sem substituir o texto
+                    motivo = e.codigo if isinstance(e, codigo_doc.OperacaoInvalida) else "indisponível"
+                    doc["resultado"]["cobertura"]["pendentes"].append(f"intervalo: {motivo}")
             if sessao.get("codigo"):
                 doc["resultado"].update(_codigo_do_documento(doc))
             estado = "pronto"
@@ -349,6 +370,7 @@ class Servico:
             doc["fim"] = time.time()
             self.liberar(sessao["cliente"])
             guardado, real = None, 0
+            resultado = doc.get("resultado")
             if doc.get("resultado") is not None:  # para o disco, fora da trava: a memória fica para as leituras
                 guardado = os.path.join(self.guardados, f"{doc['id']}.json")
                 try:
@@ -368,6 +390,7 @@ class Servico:
                                 sessao[cota] -= n
             if guardado is None:  # sem resultado, as imagens dele também não ficam
                 _sem_imagens(doc)
+            registro.concluir(estado, Path(doc["arquivo"]).suffix[1:], time.monotonic() - agora, resultado)
             with self.trava:
                 if sessao["id"] in self.sessoes:
                     # troca a reserva feita na entrada (bytes do arquivo) pelo tamanho real do resultado
@@ -432,8 +455,7 @@ class Servico:
         with self.trava:
             if sessao["id"] not in self.sessoes:  # apagada enquanto o pedido esperava
                 raise Problema(404, "sessao-nao-encontrada", "Sessão não encontrada", "Foi apagada.")
-            corpo = _sessao(sessao)
-            if marcar and corpo["estado"] == "concluida" and not sessao.get("entregue_em"):
+            if marcar and sessao["concluida_em"] is not None and not sessao.get("entregue_em"):
                 sessao["entregue_em"] = time.time()
                 # entregue: os bytes do resultado deixam de contar no teto já; o arquivo fica só os REENTREGA segundos
                 # de repetição. As imagens à parte contam até cada uma ser buscada (`buscar_imagem`).
@@ -441,7 +463,7 @@ class Servico:
                     liberados = d.pop("bytes_resultado", d.get("bytes_retidos", 0))
                     self._reter(sessao["cliente"], -liberados)
                     d["bytes_retidos"] = d.get("bytes_retidos", 0) - liberados
-        return corpo
+            return _sessao(sessao)
 
     def buscar_imagem(self, sessao, item, tid, marcar=True):
         """O caminho e o tamanho da imagem `tid` do documento `item` da sessão (imagens à parte; o id da tarefa só é
@@ -706,8 +728,8 @@ def _conferir_estado(e):
             raise ValueError("regiões e texto demais no documento")
 
 
-def _resultado_api(r) -> dict:
-    return {
+def _resultado_api(r, esquema=None) -> dict:
+    resultado = {
         "markdown": r.markdown,
         "metadados": r.metadados,
         "cobertura": asdict(r.cobertura),
@@ -715,6 +737,10 @@ def _resultado_api(r) -> dict:
         "uso": [asdict(u) for u in r.uso],
         "estrutura": r.estrutura,
     }
+    if esquema is not None:
+        resultado["extracao"], pendencias = campos.extrair(r.markdown, esquema)
+        resultado["cobertura"]["pendentes"].extend(pendencias)
+    return resultado
 
 
 # -------------------------------------------------------------------- representação (contrato)
@@ -910,6 +936,36 @@ def criar_app(
     async def contrato(request):
         return JSONResponse(CONTRATO)
 
+    def operador(request):
+        if not s.tokens:
+            raise Problema(401, "nao-autorizado", "A operação exige um token configurado")
+        return s.cliente(request)
+
+    async def metricas(request):
+        cliente = operador(request)
+        with s.trava:
+            retidos = s.retidos.get(cliente, 0)
+        return Response(s.registro(cliente).exportar(retidos), headers={"Content-Type": CONTENT_TYPE_LATEST})
+
+    async def prontidao(request):
+        operador(request)
+
+        def conferir_disco():
+            with tempfile.TemporaryFile(dir=s.guardados) as f:
+                f.write(b".")
+                f.flush()
+
+        try:
+            await asyncio.to_thread(conferir_disco)
+        except OSError:
+            raise Problema(503, "armazenamento-indisponivel", "Armazenamento temporário indisponível") from None
+        if s.clamav:
+            try:
+                await asyncio.wait_for(_varrer(s, "prontidao", b"lince"), 3)
+            except TimeoutError:
+                raise Problema(503, "antivirus-indisponivel", "Antivírus indisponível") from None
+        return JSONResponse({"status": "pronto"})
+
     async def criar(request: Request):
         cliente = s.cliente(request)
         tamanho = request.headers.get("content-length")
@@ -939,7 +995,7 @@ def criar_app(
             raise _limite_pendentes()
         reservadas, sessao, form = 1, None, None
         try:
-            form = await request.form(max_files=ARQUIVOS_MAX, max_fields=ARQUIVOS_MAX + 6)
+            form = await request.form(max_files=ARQUIVOS_MAX, max_fields=ARQUIVOS_MAX + 9)
             arquivos = [a for a in form.getlist("arquivo") if hasattr(a, "read")]
             if not arquivos:
                 raise Problema(400, "arquivo-ausente", "Envie ao menos um campo multipart 'arquivo'")
@@ -994,6 +1050,28 @@ def criar_app(
             pedir_codigo = str(form.get("codigo") or "nao")
             if pedir_codigo not in ("sim", "nao"):
                 raise Problema(400, "codigo-invalido", "codigo deve ser 'sim' ou 'nao'")
+            esquema = None
+            if "esquema" in form:
+                if modo != "leitura":
+                    raise Problema(400, "esquema-invalido", "O esquema exige modo de leitura")
+                try:
+                    esquema = campos.validar_esquema(form["esquema"])
+                except (ValueError, RecursionError):
+                    raise Problema(400, "esquema-invalido", "Esquema de campos inválido") from None
+            faixa = None
+            if "aba" in form or "intervalo" in form:
+                aba, intervalo = form.get("aba"), form.get("intervalo")
+                if (
+                    modo != "leitura"
+                    or len(arquivos) != 1
+                    or Path(arquivos[0].filename or "").suffix.lower() not in (".xlsx", ".xlsm")
+                    or not isinstance(aba, str)
+                    or not 1 <= len(aba) <= 31
+                    or not isinstance(intervalo, str)
+                    or not re.fullmatch(r"[A-Za-z]{1,3}[1-9][0-9]{0,6}(?::[A-Za-z]{1,3}[1-9][0-9]{0,6})?", intervalo)
+                ):
+                    raise Problema(400, "intervalo-invalido", "Informe aba e intervalo A1 de uma planilha XLSX ou XLSM")
+                faixa = (aba, intervalo.upper())
             senha = form.get("senha") or None  # vazia é sem senha, como os outros campos
             if senha is not None and (not isinstance(senha, str) or len(senha) > SENHA_MAX):
                 raise Problema(400, "senha-invalida", f"senha deve ser texto de até {SENHA_MAX} caracteres")
@@ -1013,7 +1091,7 @@ def criar_app(
             sessao = await _receber(
                 s, cliente, arquivos, referencia, esforco, ia, chave_idem, codigo=pedir_codigo == "sim", prazo=prazo,
                 modo=modo, segredo=s.segredo(cliente), kid=s.kid(), max_tarefas=max_tarefas, senha=senha,
-                imagens=imagens,
+                imagens=imagens, esquema=esquema, faixa=faixa,
             )  # fmt: skip
             senha = None  # a senha só abriu os arquivos: não fica com o pedido
         finally:
@@ -1071,6 +1149,8 @@ def criar_app(
         return Response(status_code=204)
 
     async def erro_de_contrato(request, p: Problema):
+        if p.status == 429:
+            s.registro(s.cliente(request)).limites.inc()
         corpo = {"type": f"urn:lince:erro:{p.codigo}", "title": p.titulo, "status": p.status}
         if p.detalhe:
             corpo["detail"] = p.detalhe
@@ -1258,6 +1338,8 @@ def criar_app(
     app = Starlette(
         routes=[
             Route("/saude", saude),
+            Route("/v1/metricas", metricas),
+            Route("/v1/prontidao", prontidao),
             Route("/v1/openapi.json", contrato),
             # uma rota por caminho: o 405 informa no Allow todos os métodos aceitos
             Route("/v1/sessoes", sessoes, methods=["GET", "POST"]),
@@ -1384,7 +1466,7 @@ def _protegido(nome, formato, motivo=""):
 
 async def _receber(
     s: Servico, cliente, arquivos, referencia, esforco, ia, chave_idem, codigo=False, prazo=None, modo="leitura",
-    segredo=b"", kid="", max_tarefas=None, senha=None, imagens="embutidas",
+    segredo=b"", kid="", max_tarefas=None, senha=None, imagens="embutidas", esquema=None, faixa=None,
 ):  # fmt: skip
     """Grava o lote, calcula hash e tamanho, aplica a idempotência, abre o que é protegido por senha e põe os documentos
     na fila."""
@@ -1422,6 +1504,8 @@ async def _receber(
             conteudo.append(imagens)
         if senha is not None:  # só que veio senha, nunca ela nem um hash dela (a impressão fica com a sessão)
             conteudo.append("com senha")
+        if esquema is not None or faixa is not None:
+            conteudo.append({"esquema": esquema, "faixa": faixa})
         impressao = hashlib.sha256(json.dumps(conteudo).encode()).hexdigest()
         s.limpar()
         if chave_idem:  # repetição ou chave reusada: responde antes de varrer (o envio aceito já foi varrido)
@@ -1456,6 +1540,8 @@ async def _receber(
                 "esforco": esforco,
                 "prazo": prazo,
                 "codigo": codigo,
+                "esquema": esquema,
+                "faixa": faixa,
                 "modo": modo,
                 "segredo": segredo,
                 "kid": kid,
@@ -1477,7 +1563,10 @@ async def _receber(
             s.sessoes[sessao["id"]] = sessao
             if chave_idem:
                 s.idempotencia[(cliente, chave_idem)] = sessao["id"]
+        registro = s.registro(cliente)
         for d in itens:
+            registro.fila.inc()
+            d["enfileirado"] = time.monotonic()
             s.fila.por(cliente, d)
         return sessao
     except BaseException:

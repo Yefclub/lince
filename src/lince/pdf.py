@@ -1955,7 +1955,15 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                     and b - 2 <= x.y <= t + 2
                     and not (por_cima and _pintado(x.x, x.y, por_cima))
                 ]
-                ancora = " ".join(x.text for x in sorted(dentro, key=lambda x: (-x.y, x.x)))
+                ordenados = sorted(dentro, key=lambda x: (-x.y, x.x))
+                ancora = " ".join(x.text for x in ordenados)
+                # A instrução usa o texto corrido. Na conferência de campos um valor só vale na linha
+                # do seu rótulo. Não conferir o último campo de uma âncora que o teto truncaria.
+                linhas_campos = ""
+                if tipo in ("imagem", "desenho") and ":" in ancora and len(ancora) <= 3000:
+                    linhas_campos = "\n".join(
+                        " ".join(x.text for x in grupo) for _, grupo in itertools.groupby(ordenados, key=lambda x: x.y)
+                    )
                 if tipo == "tabela":
                     ancora = tabelas[tabela_de[id(cx)]]["md"]
                 if tipo == "formula":
@@ -1992,6 +2000,7 @@ def _pagina(doc, i, col, md, eh_ocr, itens_pg, pasta, tarefas, cache, seguranca,
                         "id": tid,
                         "modo": tipo,
                         "ancora": ancora[:3000],
+                        **({"linhas_campos": linhas_campos} if linhas_campos else {}),
                         "pagina": i,
                         "caixa": visivel,
                         **({"titulo": titulo} if titulo else {}),

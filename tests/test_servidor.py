@@ -230,7 +230,7 @@ def test_pedido_invalido_explica_o_motivo_no_formato_do_contrato(api, arquivos, 
 
 
 def test_request_id_enviado_volta_na_resposta(api):
-    assert api.get("/saude", headers={"X-Request-Id": "orbital-abc.1"}).headers["x-request-id"] == "orbital-abc.1"
+    assert api.get("/saude", headers={"X-Request-Id": "cliente-abc.1"}).headers["x-request-id"] == "cliente-abc.1"
     assert api.get("/saude", headers={"X-Request-Id": "invalido com espaco"}).headers["x-request-id"] != ""
 
 

@@ -1717,7 +1717,7 @@ def _partes_das_abas_ocultas(path) -> set[str]:
 
 PLANILHAS = {".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".csv", ".tsv"}  # as que ganham perfil tabular
 
-# Planilha grande, lida em fluxo (openpyxl read_only), com os mesmos tetos do conversor que o Orbital usava
+# Limites da leitura em fluxo de planilhas grandes (openpyxl em modo read_only).
 _CELULAS_ANYDOC_MAX = 200_000  # células declaradas acima das quais a planilha não passa pelo anydoc
 LINHAS_POR_ABA_MAX = 5_000
 CELULAS_POR_ABA_MAX = 200_000

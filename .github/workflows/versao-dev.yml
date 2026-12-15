@@ -58,7 +58,10 @@ jobs:
             uv lock
             git add pyproject.toml uv.lock
             git commit -q -m "chore(versao): ${VERSAO}"
-            if saida=$(git push origin HEAD:dev 2>&1); then exit 0; fi
+            if saida=$(git push origin HEAD:dev 2>&1); then
+              echo "revisao=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "$saida"
             case "$saida" in
               *"rule violations"*) echo "::error::as regras da dev recusaram o bot: confira a exceção do GitHub App no ruleset"; exit 1 ;;
@@ -85,6 +88,7 @@ jobs:
           labels: |
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ steps.versao.outputs.versao }}
+            org.opencontainers.image.revision=${{ steps.versao.outputs.revisao }}
       - name: Imagem de desenvolvimento
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

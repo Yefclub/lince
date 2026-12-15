@@ -124,6 +124,22 @@ olhar o original só onde precisa, a estrutura do PDF traz:
 
 O Markdown não muda: o mapa é só um guia sobre ele.
 
+Para citar um bloco localizado, reapresente o mesmo PDF à biblioteca. A citação devolve a página em PNG com o
+trecho destacado. A releitura envia só aquela região ao modelo e devolve uma resposta separada com texto, uso
+e eventual pendência. Nenhuma das duas altera o resultado anterior. Bloco sem caixa confirmada gera `ValueError`.
+
+```python
+bloco = next(b for b in r.estrutura["blocos"] if b.get("caixa") and b["tipo"] == "figura")
+pagina = lince.citacao_visual("relatorio.pdf", bloco)
+resposta = lince.reler_bloco("relatorio.pdf", bloco, ia, prazo=30)
+```
+
+`bloco["conferencias"]`, quando presente, identifica motivos para conferir a fonte. Um deles é
+`valor_divergente`, quando linhas completas com o mesmo rótulo e unidade apresentam valores numéricos diferentes
+no recorte e na transcrição. Rótulos repetidos e números com separadores ambíguos ficam de fora.
+`estrutura.tabelas_continuadas` relaciona ordens de blocos e páginas consecutivas quando a tabela nativa tem
+cabeçalho e colunas alinhados nas bordas, sem rotação. Cada tabela mantém seu próprio texto e sua posição.
+
 ### Em duas fases: a IA é de quem chama
 
 Para quem já tem controle de custo, modelos e cache próprios, o Lince não precisa chamar IA nenhuma:
@@ -146,6 +162,8 @@ Para scans sem camada textual confiável, `cobertura.pendentes` distingue tarefa
 parcial e integralidade ainda não verificada. Uma estimativa do volume de texto pelos pixels sinaliza déficits
 grandes na página ou na faixa enviada ao modelo.
 A verificação fica em aberto quando o volume da resposta é plausível.
+Nas duas faixas de um scan, a montagem desconta uma linha longa e numerada que aparece na sobreposição,
+uma vez em cada ponta, quando os números anterior e seguinte confirmam a sequência.
 
 ## API HTTP
 
@@ -182,6 +200,27 @@ curl -H "Authorization: Bearer $LINCE_TOKEN" \
 | `GET /v1/sessoes/{id}/itens/{item}/tarefas/{tarefa}/imagem` | A imagem PNG de uma tarefa do modo `tarefas` com `imagens=separadas`, assim que o documento dela fica `pronto`. |
 | `POST /v1/montagens` | Segunda fase do modo `tarefas`: recebe `{"plano", "respostas": {id: texto}}` e devolve o resultado montado. |
 | `GET /v1/openapi.json`, `GET /saude` | Contrato; serviço no ar, versões e a memória residente do processo (`memoria.rss_bytes`, no Linux). |
+| `GET /v1/prontidao` | Com token configurado, verifica a escrita no diretório temporário e o antivírus, se habilitado. Falha de disponibilidade devolve 503. |
+| `GET /v1/metricas` | Com token configurado, retorna métricas Prometheus desse cliente neste processo. |
+
+No envio em `modo=leitura`, os campos opcionais abaixo também participam da idempotência.
+
+- **Intervalo de planilha.** Para um arquivo XLSX ou XLSM, envie `aba=Vendas` e `intervalo=B6001:D6020`.
+  `resultado.intervalo.celulas` traz as células preenchidas visíveis com endereço original, inclusive além do
+  corte do texto. Até 50 mil posições e 5 milhões de caracteres por consulta. O pacote é lido em memória.
+  Se o intervalo não puder ser lido, o motivo fica nas pendências. Para outra consulta, reenvie o arquivo.
+- **Campos por esquema.** Envie `esquema` como texto JSON de até 16.384 caracteres, por exemplo
+  `{"type":"object","properties":{"qtd":{"type":"integer","title":"Pedidos"}},"required":["qtd"]}`.
+  A linha `Pedidos: 42` ou uma linha de tabela `| Pedidos | 42 |` produz `extracao.dados.qtd` igual a 42.
+  `extracao.fontes.qtd` delimita o valor no Markdown em pontos de código, com fim exclusivo. A projeção é
+  determinística, sem chamada extra ao modelo. Aceita até 64 campos simples, dos tipos `string`, `integer`,
+  `number` e `boolean`, com `title` opcional para o rótulo. Admite `required` e `additionalProperties: false`.
+  Um rótulo por linha. Campo repetido ou incompatível gera pendência. Se um obrigatório faltar, `dados` é nulo.
+
+As métricas incluem fila, histogramas de espera e de processamento, documentos por estado e formato, respostas
+429, pendências, bytes retidos, leituras do cache e do provedor, custo informado e leituras sem preço.
+Não incluem conteúdo, nomes, chaves ou identificadores. Cada processo reinicia os próprios contadores.
+O servidor usa `prometheus-client` (Apache-2.0 e BSD-2) e `jsonschema` (MIT).
 
 - **Idempotência**: repetir o envio com a mesma `Idempotency-Key` antes da entrega devolve a mesma sessão (`200`),
   sem ler nem cobrar de novo. Reusar a chave com outro conteúdo dá `422`.
@@ -503,6 +542,27 @@ Atualizações: o Dependabot abre PR semanal (dependências, actions e imagem ba
 cada publicação; patch e minor entram sozinhos quando o CI passa.
 
 ## Estado
+
+### Medições reproduzíveis
+
+```bash
+uv run --extra servidor --extra emf python bench/carga_http.py --total 80 --concorrencia 8
+uv run --extra servidor --extra emf python bench/qualidade.py --modelo MODELO
+```
+
+O primeiro comando faz requisições HTTP em processo com dois tokens e um provedor simulado. Mede latência,
+vazão, erros, bytes por lote e memória amostrada. O segundo pede a chave em terminal protegido e **faz chamadas
+pagas à OpenAI** com recortes de sete documentos de teste. Registra os hashes, modelo, versão do prompt,
+tempo, tokens, custo quando informado e resultados por gabarito. Não roda no CI.
+
+O adaptador de IA repete sem temperatura somente quando o provedor rejeita explicitamente esse parâmetro,
+dentro do limite de tentativas. Respostas interrompidas geram pendência e registro de uso sem ir ao cache.
+No zoom, a função de dois argumentos recebe o recorte inteiro. Se aceitar `extras`, recebe as fatias adicionais.
+Ao editar gráficos de apresentação, o índice começa em zero e inclui posições vazias. Na operação `celula`,
+`se_valor` distingue booleanos de números e o valor nulo exige célula vazia sem fórmula. Para comparar
+uma fórmula, use `se_formula` com o sinal de igual ou `null` para exigir sua ausência.
+
+### Bancada local
 
 Em validação. A bancada `bench/medir.py` gera os próprios documentos (nada de arquivo de terceiro), lê com uma IA
 simulada e confere o que o Lince faz: texto nativo, roteamento, montagem, texto oculto, concorrência e a fase 1 do

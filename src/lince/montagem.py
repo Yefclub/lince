@@ -10,7 +10,7 @@ from collections import Counter
 from xml.etree import ElementTree as ET  # noqa: F401
 
 from .agrupamento import por_tarefa
-from .blocos import normalizar
+from .blocos import normalizada, normalizar
 from .cobertura_scan import parece_parcial
 from .seguranca import alertas_injecao
 from .texto import NUM_PAGINA, grupos_de_frases, sem_repeticao
@@ -172,6 +172,48 @@ def _pendente(rotulo, alt):
 
 def _ancora_leitura(tid):
     return f"<!-- lido pela IA: {tid} -->\n"
+
+
+def _emendas_de_scan(plano, lidas):
+    """A segunda faixa sem a linha que já saiu na primeira. Só vale para os recortes
+    sobrepostos do mesmo scan, com a mesma linha extensa, única em cada faixa, e a
+    numeração em sequência nas duas pontas. Preserva as leituras para medir a cobertura."""
+    if plano["tipo"] != "pdf":
+        return {}
+    tarefas = {t["id"]: t for t in plano.get("tarefas_originais", []) if t.get("motivo") == "escaneada"}
+    compartilhadas = set(plano.get("iguais", {}).values())
+    emendas = {}
+    for p in plano["paginas"]:
+        if p["rota"] != "pagina" or len(ids := p.get("tarefas") or []) != 2 or p.get("digital_scan"):
+            continue
+        if any(t not in tarefas or t in compartilhadas or not lidas.get(t) for t in ids):
+            continue
+        cima, baixo = (tarefas[t] for t in ids)
+        if not p.get("tamanho") or not cima.get("caixa") or not baixo.get("caixa"):
+            continue
+        a, b = (normalizada(t["caixa"], *p["tamanho"], p.get("rotacao", 0)) for t in (cima, baixo))
+        # As duas margens de 24 px na folha de 3136 px. O corte em branco de 2 px
+        # usado com texto nativo não pode compartilhar uma linha.
+        if not 0.01 <= a[3] - b[1] <= 0.02:
+            continue
+        primeira, segunda = (lidas[t] for t in ids)
+        antes, _, linha = primeira.rpartition("\n")
+        outra, _, depois = segunda.partition("\n")
+        if not antes or not depois or linha != outra or not 32 <= len(linha) <= 512:
+            continue
+        if primeira.count(linha) != 1 or segunda.count(linha) != 1 or linha.startswith(("|", "#", ">")):
+            continue
+        anterior = antes.rstrip().rpartition("\n")[2]
+        seguinte = depois.lstrip("\n")
+        for m in re.finditer(r"(?<!\w)([0-9]{1,8})([:.)] )", linha):
+            prefixo, n = linha[: m.start()], int(m[1])
+            casas = len(m[1]) if m[1].startswith("0") else 1
+            if anterior.startswith(f"{prefixo}{n - 1:0{casas}d}{m[2]}") and seguinte.startswith(
+                f"{prefixo}{n + 1:0{casas}d}{m[2]}"
+            ):
+                emendas[ids[1]] = seguinte
+                break
+    return emendas
 
 
 def _digital_do_scan(digital, visuais):
@@ -390,6 +432,7 @@ def montar(pasta, respostas, pendentes=None, posicoes=None):
         if R.get(tid):
             R[tid] = _sem_o_nativo(R[tid], nativo)
     iguais = plano.get("iguais", {})  # a mesma imagem em outro lugar: a mesma leitura
+    emendas = _emendas_de_scan(plano, R)
     marca = os.urandom(8).hex()  # a âncora provisória que o documento não tem como imitar
 
     def lido(tid):
@@ -412,7 +455,7 @@ def montar(pasta, respostas, pendentes=None, posicoes=None):
             if leitora in primeira:
                 return _ancora_leitura(tid) + REPETIDA.format(primeira[leitora])
             primeira[leitora] = tid
-            return _ancora_leitura(tid) + lido(tid)
+            return _ancora_leitura(tid) + emendas.get(tid, lido(tid))
 
         return re.sub(rf"<!-- lido pela IA: (\S+) {marca} -->", troca, corpo)  # numa passada: a leitura não é varrida
 

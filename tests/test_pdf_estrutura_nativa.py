@@ -76,7 +76,7 @@ def test_tabela_com_celula_mesclada_sai_em_html_com_cada_valor_na_sua_celula(tmp
 
 def _painel(p, com_grafico=True):
     W, H = landscape(A4)
-    c = canvas.Canvas(str(p), pagesize=(W, H))
+    c = canvas.Canvas(str(p), pagesize=(W, H), invariant=1)
     c.setFont("Helvetica-Bold", 10)
     c.drawString(40, H - 90, "Tabela 2 – Indicadores por filial")
     t = Table(
