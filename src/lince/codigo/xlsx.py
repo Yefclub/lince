@@ -14,8 +14,10 @@ from datetime import datetime, timedelta
 from lxml import etree
 from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.utils.formulas import FORMULAE
+from xlformat import format_value
 
 from ..limites import DocumentoRecusado
+from ..xlsx_anotacoes import Grade
 from .pacote import CRESCIMENTO_MAX, NS_CT, OperacaoInvalida, Pacote, campo_texto, sha
 from .pacote import integridade as _integridade
 
@@ -28,6 +30,7 @@ R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 TIPO_DOCUMENTO = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 CELULAS_MAX = 50_000  # células no código de um documento (o resto da aba fica marcado como truncado)
+TEXTO_INTERVALO_MAX = 5_000_000  # contar cada cópia de um texto compartilhado antes de serializar a resposta
 ESCRITAS_MAX = 100_000  # células escritas somando todas as operações de um pedido (cada escrita é O(log n))
 FORMULA_MAX = 8_192  # caracteres de uma fórmula (limite do Excel; acima disso ele repara o arquivo)
 TEXTO_CELULA_MAX = 32_767  # caracteres num texto de célula (limite do Excel)
@@ -131,7 +134,7 @@ class _Livro:
                 )
         pr = self.raiz.find("s:workbookPr", NS)
         self.data1904 = pr is not None and pr.get("date1904") in ("1", "true")
-        self.datas = self._estilos_de_data()
+        self.datas, self.formulas_ocultas, self.mascaras = self._estilos()
 
     def todas(self):
         """Todos os `sheet` do livro (planilhas, gráficos, macros), na ordem."""
@@ -144,23 +147,28 @@ class _Livro:
             if tipo == "worksheet" and parte in self.pk.partes:
                 yield sh, sh.get("name"), parte
 
-    def _estilos_de_data(self) -> set[int]:
+    def _estilos(self) -> tuple[set[int], set[int], dict[int, str]]:
         alvo = next((a for t, a in self.rels.values() if t == "styles"), None)
         if alvo not in self.pk.partes:
-            return set()
+            return set(), set(), {}
         estilos = self.pk.arvore(alvo)
         proprios = {
             int(n.get("numFmtId")): n.get("formatCode", "")
             for n in estilos.findall("s:numFmts/s:numFmt", NS)
             if (n.get("numFmtId") or "").isdigit()
         }
-        datas = set()
+        datas, formulas_ocultas, mascaras = set(), set(), {}
         for k, xf in enumerate(estilos.findall("s:cellXfs/s:xf", NS)):
             fid = int(xf.get("numFmtId", "0")) if (xf.get("numFmtId") or "0").isdigit() else 0
+            if fid in proprios:
+                mascaras[k] = proprios[fid]
             codigo = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", proprios.get(fid, "")).lower()
             if fid in _FORMATOS_DATA or (fid in proprios and re.search(r"[dy]|m{3,}", codigo)):
                 datas.add(k)
-        return datas
+            protecao = xf.find("s:protection", NS)
+            if protecao is not None and protecao.get("hidden") in ("1", "true"):
+                formulas_ocultas.add(k)
+        return datas, formulas_ocultas, mascaras
 
     def valor(self, c):
         """Valor exibível da célula: número, texto, booleano, erro (#N/A), data ISO (t="d") ou None."""
@@ -174,7 +182,7 @@ class _Livro:
             k = int(v.text) if v.text.isdigit() else -1
             return self.compartilhadas[k] if 0 <= k < len(self.compartilhadas) else None
         if t == "b":
-            return v.text == "1"
+            return v.text in ("1", "true")
         if t in ("e", "str", "d"):
             return v.text
         try:
@@ -190,18 +198,26 @@ class _Livro:
             return valor
         if not (c.get("s", "").isdigit() and int(c.get("s")) in self.datas):
             return None
-        if not isinstance(valor, (int, float)) or isinstance(valor, bool) or not 0 <= valor < 2_958_466:
-            return None
-        if self.data1904:
-            base = datetime(1904, 1, 1)
-        elif valor < 60:  # o Excel conta 29/02/1900, que não existe: antes dele, a base é um dia depois
-            base = datetime(1899, 12, 31)
-        elif valor < 61:
-            return None
-        else:
-            base = datetime(1899, 12, 30)
+        return data_excel(valor, self.data1904)
+
+
+def data_excel(valor, data1904: bool) -> str | None:
+    """Data ISO a partir do número de série guardado pelo Excel e pelos gráficos do PowerPoint."""
+    if not isinstance(valor, (int, float)) or isinstance(valor, bool) or not 0 <= valor < 2_958_466:
+        return None
+    if data1904:
+        base = datetime(1904, 1, 1)
+    elif valor < 60:  # o Excel conta 29/02/1900, que não existe: antes dele, a base é um dia depois
+        base = datetime(1899, 12, 31)
+    elif valor < 61:
+        return None
+    else:
+        base = datetime(1899, 12, 30)
+    try:
         momento = base + timedelta(days=float(valor))
-        return momento.date().isoformat() if float(valor).is_integer() else momento.isoformat(timespec="seconds")
+    except OverflowError:  # com base 1904 o último número de série válido é menor
+        return None
+    return momento.date().isoformat() if float(valor).is_integer() else momento.isoformat(timespec="seconds")
 
 
 _ESCAPE = re.compile(r"_x([0-9A-Fa-f]{4})_")
@@ -231,6 +247,21 @@ def _fora_de_fonetica(t) -> bool:
     return not any(etree.QName(a).localname == "rPh" for a in t.iterancestors())
 
 
+def _ler_celula(livro: _Livro, nome: str, c, *, ocultar_formula=False) -> dict | None:
+    f = None if ocultar_formula else c.find("s:f", NS)
+    valor = livro.valor(c)
+    if valor is None and f is None:
+        return None
+    cel = {"id": f"{nome}!{c.get('r')}", "valor": valor}
+    if f is not None:
+        cel["formula"] = "=" + f.text if f.text else None
+        if f.get("t") == "shared":
+            cel["formula_compartilhada"] = f.get("si")
+    if d := livro.data(c, valor):
+        cel["data"] = d
+    return cel
+
+
 def extrair(dados: bytes) -> dict:
     pk = Pacote(dados)
     livro = _Livro(pk)
@@ -242,17 +273,9 @@ def extrair(dados: bytes) -> dict:
             if total >= CELULAS_MAX:
                 truncada = True
                 break
-            f = c.find("s:f", NS)
-            valor = livro.valor(c)
-            if valor is None and f is None:
+            cel = _ler_celula(livro, nome, c)
+            if cel is None:
                 continue
-            cel = {"id": f"{nome}!{c.get('r')}", "valor": valor}
-            if f is not None:
-                cel["formula"] = "=" + f.text if f.text else None
-                if f.get("t") == "shared":
-                    cel["formula_compartilhada"] = f.get("si")
-            if d := livro.data(c, valor):
-                cel["data"] = d
             celulas.append(cel)
             total += 1
         dim = ws.find("s:dimension", NS)
@@ -292,6 +315,75 @@ def extrair(dados: bytes) -> dict:
         "macros": any(n.lower().endswith("vbaproject.bin") for n in pk.partes),
         "partes": len(pk.partes),
     }
+
+
+def ler_intervalo(dados: bytes, aba: str, intervalo: str) -> dict:
+    """Células preenchidas e visíveis de um retângulo da aba, inclusive além do corte do código completo."""
+    try:
+        if not isinstance(intervalo, str) or not intervalo.isascii() or intervalo.endswith(":"):
+            raise ValueError
+        area = _intervalo(intervalo.upper())
+    except ValueError:
+        raise OperacaoInvalida("alvo-invalido", "intervalo inválido, use A1 ou A1:B2") from None
+    c1, l1, c2, l2 = area
+    if (c2 - c1 + 1) * (l2 - l1 + 1) > CELULAS_MAX:
+        raise OperacaoInvalida("alvo-invalido", f"no máximo {CELULAS_MAX} células por intervalo")
+    try:
+        livro = _Livro(Pacote(dados))
+        parte = next((p for sh, n, p in livro.abas() if n == aba and sh.get("state", "visible") == "visible"), None)
+        if not parte:
+            raise OperacaoInvalida("alvo-inexistente", "aba visível não encontrada")
+        celulas = _celulas_visiveis(livro, aba, livro.pk.arvore(parte), area)
+    except _INESPERADOS as e:
+        if isinstance(e, (OperacaoInvalida, DocumentoRecusado)):
+            raise
+        raise OperacaoInvalida("operacao-invalida", f"XLSX fora do esperado ({type(e).__name__})") from None
+    return {"aba": aba, "intervalo": intervalo, "sha256": sha(dados), "celulas": celulas}
+
+
+def _mascara_oculta(mascara: str | None, valor) -> bool:
+    """Como na leitura em fluxo, a máscara só vale se o Excel a admite e o formatador a entende."""
+    if not mascara or len(mascara) > 255:
+        return False
+    if valor is None:  # sem valor salvo não há como escolher a seção numérica
+        return mascara.strip() == ";;;"
+    try:
+        return not format_value(valor, mascara).strip()
+    except (ValueError, ArithmeticError):
+        return False
+
+
+def _celulas_visiveis(livro: _Livro, aba: str, ws, area: tuple) -> list[dict]:
+    grade = Grade()
+    for cols in ws.iterfind("s:cols", NS):
+        grade.ler_colunas_ocultas(cols)
+    protecao = ws.find("s:sheetProtection", NS)
+    protegida = protecao is not None and protecao.get("sheet") in ("1", "true")
+    formato = ws.find("s:sheetFormatPr", NS)
+    oculta = "1" if formato is not None and formato.get("zeroHeight") in ("1", "true") else "0"
+    celulas, vistos, caracteres = [], set(), 0
+    for row in ws.iterfind("s:sheetData/s:row", NS):
+        if row.get("hidden", oculta) in ("1", "true"):
+            continue
+        linha = int(row.get("r"))
+        if not area[1] <= linha <= area[3]:
+            continue
+        for c in row.iterfind("s:c", NS):
+            col, lin = _ref(c.get("r"))
+            if lin != linha or not _dentro(col, lin, area) or col in grade.colunas_ocultas:
+                continue
+            if (col, lin) in vistos:
+                raise OperacaoInvalida("alvo-ambiguo", "célula repetida no intervalo")
+            vistos.add((col, lin))
+            estilo = int(c.get("s", "0"))
+            ocultar_formula = protegida and estilo in livro.formulas_ocultas
+            cel = _ler_celula(livro, aba, c, ocultar_formula=ocultar_formula)
+            if cel is not None and not _mascara_oculta(livro.mascaras.get(estilo), cel["valor"]):
+                caracteres += sum(len(v) for v in cel.values() if isinstance(v, str))
+                if caracteres > TEXTO_INTERVALO_MAX:
+                    raise OperacaoInvalida("texto-grande", "muito texto no intervalo, solicite uma área menor")
+                celulas.append(cel)
+    return celulas
 
 
 def _tabelas(pk: Pacote, parte: str) -> list[dict]:
@@ -790,15 +882,36 @@ def _valor_da_op(ed: _Editor, op, alvo):
     return _valor(op["valor"], alvo), None
 
 
+def _conferir_condicoes(livro: _Livro, c, op, alvo):
+    f = c.find("s:f", NS) if c is not None else None
+    if "se_valor" in op:
+        atual = livro.valor(c) if c is not None else None
+        esperado = _valor(op["se_valor"], alvo)
+        # Em Python True == 1. No Excel são tipos distintos, e uma fórmula sem cache não é uma célula vazia.
+        if (
+            atual != esperado
+            or isinstance(atual, bool) != isinstance(esperado, bool)
+            or (esperado is None and f is not None)
+        ):
+            raise OperacaoInvalida("conflito", f"o valor atual de {alvo} não é o esperado", alvo=alvo)
+    if "se_formula" in op:
+        esperada = op["se_formula"]
+        if esperada is not None and (
+            not isinstance(esperada, str) or not esperada.startswith("=") or len(esperada) < 2
+        ):
+            raise OperacaoInvalida("operacao-invalida", "se_formula deve ser uma fórmula com = ou null", alvo=alvo)
+        # Mesmo sem texto próprio, o seguidor de uma fórmula compartilhada tem <f/> e não satisfaz se_formula:null.
+        formula = "=" + (f.text or "") if f is not None else None
+        if formula != esperada:
+            raise OperacaoInvalida("conflito", f"a fórmula atual de {alvo} não é a esperada", alvo=alvo)
+
+
 def _op_celula(ed: _Editor, op, rel):
     alvo = op.get("alvo")
     aba, col, lin = ed.celula_alvo(alvo)
     valor, formula = _valor_da_op(ed, op, alvo)
-    if "se_valor" in op:
-        c = aba.celula(col, lin, criar=False)
-        atual = ed.livro.valor(c) if c is not None else None
-        if atual != op["se_valor"]:
-            raise OperacaoInvalida("conflito", f"o valor atual de {alvo} não é o esperado: {atual!r}", alvo=alvo)
+    if "se_valor" in op or "se_formula" in op:
+        _conferir_condicoes(ed.livro, aba.celula(col, lin, criar=False), op, alvo)
     antes = _escrever(ed, aba, col, lin, alvo, valor, formula)
     rel.update(antes=antes, depois={"formula": formula} if formula else {"valor": valor}, partes=["/" + aba.parte])
 

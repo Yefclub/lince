@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Lince",
-    "version": "1.20.0",
+    "version": "1.21.0",
     "summary": "Leitor único de documentos para bases de conhecimento e IA.",
     "description": "Cada envio (um documento ou um lote) cria uma **sessão**. Quem chama marca a sessão com uma `referencia` própria (o id do usuário ou do processo no sistema de origem) e recupera os resultados pela sessão ou pela referência.\n\nO documento não é guardado: o arquivo é apagado assim que lido. Só se o servidor tiver cache ligado, a transcrição que a IA fez de cada recorte ou página fica no Redis por alguns dias, separada por token, para não ser paga de novo. O resultado fica guardado (em disco, fora da memória do serviço) só até ser **entregue**: a primeira resposta que traz a sessão `concluida` (o `POST` com `Prefer: wait` ou um `GET`) é a entrega. Depois dela, a sessão fica 60 s para o cliente repetir o pedido se a resposta se perdeu, e então some; `DELETE` confirma o recebimento e apaga na hora. Resultado não buscado é descartado 15 min depois de concluída. `expira_em` sempre diz até quando a sessão existe. Cada token pode ter até 1 GiB de resultado esperando entrega (ou o teto que o serviço configurou para ele); o resultado entregue deixa de contar na hora. Acima disso, novos envios recebem 429, com `Retry-After` e o uso no corpo, até o token buscar o que é dele.\n\nO modelo de visão é de quem chama, informado em cada envio (`X-IA-URL`, `X-IA-Modelo`, `X-IA-Chave`); a chave não é guardada nem registrada.\n\nErros seguem a RFC 9457 (`application/problem+json`). Toda resposta traz `X-Request-Id`.\n\n**Documento como código.** Com `codigo=sim`, cada documento de formato editável (PPTX, DOCX, XLSX) traz também `resultado.codigo`: a estrutura do documento com ids estáveis tirados do próprio arquivo (slide, forma, parágrafo, célula, série de gráfico). Com esses ids, `POST /v1/edicoes` aplica operações nomeadas e devolve o arquivo novo, alterando só as partes tocadas; o resto do pacote sai idêntico em bytes.\n\n**Arquivo com senha.** PDF com senha de abertura, Office (OOXML e os binários `.doc`, `.xls`, `.ppt`) e ODF protegidos por senha são reconhecidos antes de qualquer leitura: sem o campo `senha`, o envio é recusado com 422 `arquivo-protegido` (com o `formato` e o `arquivo` no corpo), sem ler nada nem chamar IA. Com `senha`, o arquivo é decifrado numa cópia temporária, só para a leitura, apagada com o documento; a senha errada dá 422 `senha-incorreta`, e senhas erradas demais dão 429 `tentativas-de-senha`. A senha não é guardada nem registrada, e as leituras do documento protegido não entram no cache. O PDF que só tem senha de permissões abre sem ela e é lido como os outros.\n\n**Antivírus.** Se o serviço estiver configurado com ClamAV, todo arquivo é varrido antes de ser lido ou editado: arquivo infectado recusa o envio inteiro ou a edição (422 `arquivo-infectado`) e antivírus fora do ar recusa com 503 `antivirus-indisponivel` (nunca lê sem varrer).",
     "license": {
@@ -150,6 +150,20 @@
                     "type": "string",
                     "maxLength": 1024,
                     "writeOnly": true
+                  },
+                  "esquema": {
+                    "type": "string",
+                    "maxLength": 16384,
+                    "description": "No modo leitura, JSON Schema de objeto simples com até 64 propriedades escalares (string, number, integer, boolean). title indica o rótulo a buscar no lugar do nome. Aceita required e additionalProperties false. Erro 400 esquema-invalido."
+                  },
+                  "aba": {
+                    "type": "string",
+                    "maxLength": 31,
+                    "description": "Nome da aba visível para intervalo. Envie os dois campos juntos, com uma planilha XLSX ou XLSM no modo leitura."
+                  },
+                  "intervalo": {
+                    "type": "string",
+                    "description": "Endereço A1 ou intervalo A1:B2, até 50 mil posições. Erro 400 intervalo-invalido se formato incompatível. Aba ou faixa indisponível gera pendência no resultado."
                   }
                 }
               },
@@ -771,6 +785,73 @@
           }
         }
       }
+    },
+    "/v1/prontidao": {
+      "get": {
+        "tags": [
+          "servico"
+        ],
+        "operationId": "prontidao",
+        "summary": "Verifica armazenamento temporário e antivírus configurado",
+        "description": "Requer um token configurado, inclusive em ambiente de desenvolvimento.",
+        "responses": {
+          "200": {
+            "description": "Verifica armazenamento temporário e antivírus configurado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status"
+                  ],
+                  "properties": {
+                    "status": {
+                      "const": "pronto"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problema"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problema"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problema"
+          }
+        }
+      }
+    },
+    "/v1/metricas": {
+      "get": {
+        "tags": [
+          "servico"
+        ],
+        "operationId": "metricas",
+        "summary": "Métricas Prometheus exclusivas do token",
+        "description": "Requer um token configurado, inclusive em ambiente de desenvolvimento.",
+        "responses": {
+          "200": {
+            "description": "Métricas Prometheus exclusivas do token.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problema"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problema"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -979,7 +1060,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "Até quando a sessão existe: 15 min depois de concluída sem ser buscada, ou 60 s depois da entrega. Nulo enquanto processa."
+            "description": "Até quando a sessão existe. 15 min após a conclusão sem entrega ou 60 s após a entrega ou a última imagem inédita. Enquanto houver imagens separadas por buscar, vale o prazo mais longo. Nulo enquanto processa."
           },
           "documentos": {
             "$ref": "#/components/schemas/Contagem"
@@ -1618,6 +1699,13 @@
                     },
                     "tarefa": {
                       "type": "string"
+                    },
+                    "conferencias": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Indícios que pedem conferência deste bloco com a fonte. A ausência não comprova exatidão."
                     }
                   }
                 }
@@ -1628,6 +1716,130 @@
               "caixas_cortadas": {
                 "type": "boolean",
                 "description": "Só PDF: um teto (linhas com posição no documento, trabalho da busca ou tamanho do plano do modo tarefas) deixou caixas do texto nativo null em `blocos`."
+              },
+              "tabelas_continuadas": {
+                "type": "array",
+                "description": "Grupos de tabelas ligadas entre páginas consecutivas. As ordens dos blocos e os números de página são paralelos.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "blocos",
+                    "paginas"
+                  ],
+                  "properties": {
+                    "blocos": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "minItems": 2
+                    },
+                    "paginas": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      "minItems": 2
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "extracao": {
+            "type": "object",
+            "required": [
+              "dados",
+              "fontes"
+            ],
+            "description": "Projeção do Markdown pelo esquema enviado. Se um campo obrigatório não puder ser confirmado, dados é nulo. As fontes apontam para o valor em pontos de código do Markdown, do início inclusivo ao fim exclusivo.",
+            "properties": {
+              "dados": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "number",
+                    "boolean"
+                  ]
+                }
+              },
+              "fontes": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "intervalo": {
+            "type": "object",
+            "description": "Apenas células visíveis preenchidas da região solicitada, com endereço original. Hash do arquivo lido após eventual decifração.",
+            "required": [
+              "aba",
+              "intervalo",
+              "sha256",
+              "celulas"
+            ],
+            "properties": {
+              "aba": {
+                "type": "string"
+              },
+              "intervalo": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string"
+              },
+              "celulas": {
+                "type": "array",
+                "maxItems": 50000,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "valor"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "valor": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ]
+                    },
+                    "formula": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "formula_compartilhada": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "data": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           }
@@ -1643,7 +1855,7 @@
         "properties": {
           "type": {
             "type": "string",
-            "description": "`urn:lince:erro:<codigo>`, estável para tratar no código (ex.: nao-autorizado, limite-pendentes, sessao-nao-encontrada, idempotency-key-reutilizada, plano-invalido, plano-de-outra-chave, limite-retencao, documento-recusado, arquivo-protegido, senha-incorreta, tentativas-de-senha, senha-invalida, imagens-invalido, imagem-nao-encontrada, rota-inexistente, metodo-nao-permitido, interno)."
+            "description": "`urn:lince:erro:<codigo>`, estável para tratar no código (ex.: nao-autorizado, limite-pendentes, sessao-nao-encontrada, idempotency-key-reutilizada, plano-invalido, plano-de-outra-chave, limite-retencao, documento-recusado, arquivo-protegido, senha-incorreta, tentativas-de-senha, senha-invalida, imagens-invalido, imagem-nao-encontrada, esquema-invalido, intervalo-invalido, armazenamento-indisponivel, rota-inexistente, metodo-nao-permitido, interno)."
           },
           "title": {
             "type": "string"
@@ -1712,7 +1924,7 @@
         "required": [
           "op"
         ],
-        "description": "Operações PPTX: `texto` {alvo (forma ou parágrafo), texto, se_texto?}, `substituir` {alvo (slide ou forma), buscar, trocar}, `notas` {slide, texto, se_texto?}, `ordem` {slides[]}, `remover_slide` {slide}, `celula_tabela` {alvo (sld/sp/c:l,c), texto, se_texto?}, `valor_grafico` {alvo (forma ou série), serie?, ponto, valor}. `se_texto` é concorrência otimista: se o texto atual for outro, nada é aplicado (409). Operações DOCX (todas aceitam `revisao`: true por padrão, false, ou {autor}): `texto` {alvo (parágrafo), texto, se_texto?}, `substituir` {alvo? (parágrafo; sem alvo, o documento todo), buscar, trocar}, `inserir_paragrafo_apos` {alvo, texto, estilo?}, `remover_paragrafo` {alvo, se_texto?}, `estilo_paragrafo` {alvo, estilo (id ou nome)}, `comentar` {alvo, texto, autor?}. Parágrafo com alteração controlada pendente no arquivo é recusado com 409 `revisoes-pendentes`. Operações XLSX: `celula` {alvo (Aba!A1), valor (número, texto, booleano ou null) ou formula (\"=SUM(A1:A3)\", em inglês), se_valor?}, `intervalo` {alvo (canto superior esquerdo), valores [[...]]; texto que começa com = é fórmula}, `renomear_aba` {aba, nome}, que atualiza as referências em fórmulas, nomes, validações e gráficos. Fórmula ou valor alterado faz o Excel recalcular ao abrir. A fórmula é validada (sintaxe, funções em inglês; as do Excel 2010+ ganham o prefixo _xlfn.) e matriz dinâmica é recusada.",
+        "description": "Operações PPTX: `texto` {alvo (forma ou parágrafo), texto, se_texto?}, `substituir` {alvo (slide ou forma), buscar, trocar}, `notas` {slide, texto, se_texto?}, `ordem` {slides[]}, `remover_slide` {slide}, `celula_tabela` {alvo (sld/sp/c:l,c), texto, se_texto?}, `valor_grafico` {alvo (forma ou série), serie?, ponto, valor}. `se_texto` é concorrência otimista: se o texto atual for outro, nada é aplicado (409). Operações DOCX (todas aceitam `revisao`: true por padrão, false, ou {autor}): `texto` {alvo (parágrafo), texto, se_texto?}, `substituir` {alvo? (parágrafo; sem alvo, o documento todo), buscar, trocar}, `inserir_paragrafo_apos` {alvo, texto, estilo?}, `remover_paragrafo` {alvo, se_texto?}, `estilo_paragrafo` {alvo, estilo (id ou nome)}, `comentar` {alvo, texto, autor?}. Parágrafo com alteração controlada pendente no arquivo é recusado com 409 `revisoes-pendentes`. Operações XLSX: `celula` {alvo (Aba!A1), valor (número, texto, booleano ou null) ou formula (\"=SUM(A1:A3)\", em inglês), se_valor?, se_formula?}, `intervalo` {alvo (canto superior esquerdo), valores [[...]]; texto que começa com = é fórmula}, `renomear_aba` {aba, nome}, que atualiza as referências em fórmulas, nomes, validações e gráficos. Fórmula ou valor alterado faz o Excel recalcular ao abrir. A fórmula é validada (sintaxe, funções em inglês; as do Excel 2010+ ganham o prefixo _xlfn.) e matriz dinâmica é recusada. Em XLSX, se_valor distingue booleano e número. Nulo exige célula sem valor nem fórmula. se_formula compara a fórmula (com =), ou exige sua ausência com null. No PPTX o ponto é o índice a partir de zero, contando posições vazias.",
         "properties": {
           "op": {
             "type": "string",

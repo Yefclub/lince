@@ -4,6 +4,7 @@ Qualquer objeto com `modelo: str` e `ler(imagem: bytes, instrucao: str) -> Respo
 """
 
 import base64
+import inspect
 import json
 import random
 import time
@@ -11,6 +12,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from http.client import HTTPException
 from typing import Protocol
 
 from ._prazo import prazo_restante
@@ -49,6 +51,21 @@ def _retry_after(valor: str | None) -> float:
         return 0.0
 
 
+def _recusou_temperatura(erro, timeout):
+    """Só negocia a temperatura quando a recusa identifica o parâmetro e o motivo, sem expor o corpo do erro."""
+    try:
+        with erro:
+            dados = json.loads(_ler_corpo(erro.fp, timeout))
+    except (ValueError, RecursionError, OSError, HTTPException, RespostaGrande):
+        return False
+    detalhe = dados.get("error") if isinstance(dados, dict) else None
+    return (
+        isinstance(detalhe, dict)
+        and detalhe.get("param") == "temperature"
+        and detalhe.get("code") in ("unsupported_value", "unsupported_parameter")
+    )
+
+
 class OpenAICompativel:
     """Qualquer endpoint /v1/chat/completions (OpenAI, OpenRouter, vLLM, Ollama, LM Studio...).
 
@@ -70,17 +87,17 @@ class OpenAICompativel:
             raise ValueError("URL do provedor deve ser http(s)://host/caminho, sem ? nem #")
         self.url, self.modelo, self.chave = url.rstrip("/"), modelo, chave
         self.timeout, self.tentativas, self.cabecalhos = timeout, tentativas, cabecalhos or {}
+        self._enviar_temperatura = True
         if not self.url.endswith("/chat/completions"):
             self.url += "/chat/completions"
         # o cache separa o mesmo nome de modelo servido por provedores diferentes
         self.identidade = f"{self.modelo}@{self.url}"
 
-    def ler(self, imagem: bytes, instrucao: str, extras: list[bytes] | None = None) -> RespostaIA:
-        imagens = [imagem] + list(extras or [])
-        corpo = json.dumps(
+    def _pedido(self, imagens, instrucao, temperatura):
+        return json.dumps(
             {
                 "model": self.modelo,
-                "temperature": 0,
+                **({"temperature": 0} if temperatura else {}),
                 "messages": [
                     {
                         "role": "user",
@@ -96,6 +113,11 @@ class OpenAICompativel:
                 ],
             }
         ).encode()
+
+    def ler(self, imagem: bytes, instrucao: str, extras: list[bytes] | None = None) -> RespostaIA:
+        imagens = [imagem] + list(extras or [])
+        temperatura = self._enviar_temperatura
+        corpo = self._pedido(imagens, instrucao, temperatura)
         cab = {"Content-Type": "application/json", **self.cabecalhos}
         if self.chave:
             cab["Authorization"] = f"Bearer {self.chave}"
@@ -111,16 +133,27 @@ class OpenAICompativel:
                 u = d.get("usage") or {}
                 custo = u.get("cost")  # OpenRouter manda o custo da chamada; OpenAI e outros, não
                 custo = float(custo) if isinstance(custo, int | float) and not isinstance(custo, bool) else None
-                return RespostaIA(
-                    d["choices"][0]["message"]["content"] or "",
-                    Uso(
-                        d.get("model", self.modelo),
-                        u.get("prompt_tokens", 0),
-                        u.get("completion_tokens", 0),
-                        custo_usd=custo,
-                    ),
+                uso = Uso(
+                    d.get("model", self.modelo),
+                    u.get("prompt_tokens", 0),
+                    u.get("completion_tokens", 0),
+                    custo_usd=custo,
                 )
+                escolha = d["choices"][0]
+                fim = escolha.get("finish_reason", "stop")  # há provedores que omitem o campo
+                if fim == "length":
+                    return RespostaIA("", uso, "resposta truncada da IA por limite de tokens")
+                if fim == "content_filter":
+                    return RespostaIA("", uso, "resposta filtrada pelo provedor")
+                if fim != "stop":
+                    return RespostaIA("", uso, "resposta interrompida pelo provedor")
+                return RespostaIA(escolha["message"]["content"] or "", uso)
             except urllib.error.HTTPError as e:
+                if e.code == 400 and temperatura and k + 1 < self.tentativas and _recusou_temperatura(e, timeout):
+                    # Uma única repetição sem o parâmetro, dentro do teto. As próximas leituras já saem sem ele.
+                    self._enviar_temperatura = temperatura = False
+                    corpo = self._pedido(imagens, instrucao, temperatura)
+                    continue
                 if e.code != 429 and e.code < 500 or k == self.tentativas - 1:
                     raise
                 _esperar(_retry_after(e.headers.get("Retry-After")) or min(30, 0.5 * 2**k), e)
@@ -165,10 +198,20 @@ def _esperar(segundos, erro, sorteio=True):
 
 
 class FuncaoLeitor:
-    """Adapta uma função qualquer (SDK próprio, fila, outro serviço) ao Lince."""
+    """Adapta uma função (imagem, instrução) ao Lince. Se aceitar `extras`, recebe também as demais partes do zoom."""
 
-    def __init__(self, funcao: Callable[[bytes, str], str], modelo: str = "funcao"):
+    def __init__(self, funcao: Callable[..., str], modelo: str = "funcao"):
         self.funcao, self.modelo = funcao, modelo
+        try:
+            inspect.signature(funcao).bind(b"", "", extras=None)
+        except (TypeError, ValueError):
+            self.aceita_extras = False
+        else:
+            self.aceita_extras = True
 
     def ler(self, imagem: bytes, instrucao: str, extras: list[bytes] | None = None) -> RespostaIA:
+        if self.aceita_extras:
+            return RespostaIA(self.funcao(imagem, instrucao, extras=extras), Uso(self.modelo))
+        if extras:
+            raise TypeError("a função não aceita imagens extras")
         return RespostaIA(self.funcao(imagem, instrucao), Uso(self.modelo))

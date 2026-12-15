@@ -10,6 +10,7 @@ nunca com uma caixa errada."""
 import math
 import re
 import unicodedata
+from itertools import pairwise
 
 BLOCOS_MAX = 50_000  # 25 blocos por página nas 2.000 páginas que o PDF analisa: acima disso, `blocos_cortados`
 LINHAS_MAX = 2_000  # linhas com posição guardadas por página: acima disso a página é tabela densa, e fica sem caixas
@@ -27,6 +28,8 @@ PASSOS_MAX = 500  # tentativas de encaixe por bloco: tabela de números repetido
 # caixa, e `caixas_cortadas` vem true
 TRABALHO_MAX = 20_000_000
 CASAS = 4  # casas decimais da caixa: um décimo de ponto numa página A4
+BORDA_TABELA = 0.15  # junto da quebra de página: cabeçalho ou última linha nos 15% da borda
+FOLGA_COLUNA = 0.015  # uma letra de diferença na posição de cada coluna numa página A4
 
 _ROTULOS = {"**Leitura visual complementar**", "**Texto nativo de referência**"}  # da montagem, não do documento
 _CERCA = re.compile(r" {0,3}(`{3,}|~{3,})")
@@ -236,6 +239,48 @@ def _estado(texto, modo):
     return "lida"
 
 
+def _colunas_da_tabela(texto, linhas, usadas, largura):
+    """Cabeçalho literal e posição de cada coluna na folha. Exige uma linha de
+    cabeçalho com uma caixa por célula, sem mesclas nem coluna vazia."""
+    cabecalho, _, resto = texto.partition("\n")
+    separador, _, dados = resto.partition("\n")
+    if not dados or not re.fullmatch(r"\|(?: --- \|){2,}", separador):
+        return None
+    nomes = tuple(c.strip() for c in cabecalho[1:-1].split("|"))
+    if len(nomes) >= len(usadas) or len(nomes) != separador.count("---") or not any(c.isalpha() for c in cabecalho):
+        return None
+    caixas = [linhas[k] for k in usadas[: len(nomes)]]
+    if any(not nome or normalizar(nome) != cx[0] for nome, cx in zip(nomes, caixas, strict=True)):
+        return None
+    if any(a[3] > b[1] or abs(a[2] - b[2]) > 3 for a, b in pairwise(caixas)):
+        return None  # caixas que se cruzam ou linhas de base diferentes
+    if any(ln.count("|") != len(nomes) + 1 for ln in dados.splitlines()):
+        return None
+    return nomes, [cx[1] / largura for cx in caixas]
+
+
+def _tabelas_continuadas(md, blocos, colunas):
+    """Associa blocos na quebra de página, sem mexer nos cabeçalhos, trechos ou caixas.
+    Só o cabeçalho/rodapé já movido aos metadados pode ficar entre as duas partes."""
+    grupos = []
+    for a, b in pairwise(bloco for bloco in blocos if bloco["trecho"] is not None):
+        ca, cb = colunas.get(a["trecho"][0]), colunas.get(b["trecho"][0])
+        if not ca or not cb or ca[0] != cb[0] or b["pagina"] != a["pagina"] + 1:
+            continue
+        if not a["caixa"] or not b["caixa"] or a["caixa"][3] < 1 - BORDA_TABELA or b["caixa"][1] > BORDA_TABELA:
+            continue
+        if any(abs(x - y) > FOLGA_COLUNA for x, y in zip(ca[1], cb[1], strict=True)):
+            continue
+        texto = md[slice(*a["trecho"])]
+        if texto == md[slice(*b["trecho"])] or re.match(r"\|[ *]*total\b", texto.rpartition("\n")[2], re.I):
+            continue  # mesma tabela repetida ou fechamento explícito
+        if not grupos or grupos[-1]["blocos"][-1] != a["ordem"]:
+            grupos.append({"blocos": [a["ordem"]], "paginas": [a["pagina"]]})
+        grupos[-1]["blocos"].append(b["ordem"])
+        grupos[-1]["paginas"].append(b["pagina"])
+    return grupos
+
+
 def blocos(md, plano, lidos, leituras, bordas=None, estrutura=None, extras=None) -> tuple[list[dict], bool, bool]:
     """Os blocos do Markdown final, se a lista parou em BLOCOS_MAX e se um teto deixou caixas de fora. `leituras`: onde
     entrou cada leitura da IA ({tarefa, inicio, fim}, da montagem); `lidos`: o texto de cada tarefa; `bordas`: {índice
@@ -261,7 +306,7 @@ def blocos(md, plano, lidos, leituras, bordas=None, estrutura=None, extras=None)
         if not pdf and ancora > 1 and md.startswith(f'<a id="slide-{n}"></a>\n', ancora):
             linhas_lince.add(ancora)
     abas = _abas(md, estrutura.get("abas", ())) if not pdf else []
-    vistas, orcamento = {}, [TRABALHO_MAX]
+    vistas, orcamento, colunas = {}, [TRABALHO_MAX], {}
     caixas_cortadas = any(p.get("linhas_cortadas") for p in paginas.values())
 
     donos = _donos_dos_extras(plano, extras, abas, {n for _, n in marcas} if not pdf else set())
@@ -301,6 +346,8 @@ def blocos(md, plano, lidos, leituras, bordas=None, estrutura=None, extras=None)
                 outro["caixa"] = None
             return
         bloco["caixa"] = normalizada(caixa, *pg[1]["tamanho"], pg[1].get("rotacao", 0))
+        if bloco["tipo"] == "tabela" and not pg[1].get("rotacao"):
+            colunas[bloco["trecho"][0]] = _colunas_da_tabela(texto, pg[0].linhas, usadas, pg[1]["tamanho"][0])
 
     saida, corte = [], 0
     for leitura in sorted(leituras, key=lambda x: x["inicio"]) + [{"inicio": len(md), "fim": len(md)}]:
@@ -342,6 +389,8 @@ def blocos(md, plano, lidos, leituras, bordas=None, estrutura=None, extras=None)
     saida = _com_bordas(saida, bordas or {}, caixa_nativa)
     for ordem, bloco in enumerate(saida[:BLOCOS_MAX], start=1):
         bloco["ordem"] = ordem
+    if colunas and (grupos := _tabelas_continuadas(md, saida[:BLOCOS_MAX], colunas)):
+        estrutura["tabelas_continuadas"] = grupos
     return saida[:BLOCOS_MAX], len(saida) > BLOCOS_MAX, caixas_cortadas or orcamento[0] <= 0
 
 

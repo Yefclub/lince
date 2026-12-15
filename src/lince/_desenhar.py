@@ -21,6 +21,51 @@ LADO_PX = 1600  # o lado maior do EMF/WMF desenhado, como o do SVG
 _DIRETORIOS_DE_FONTE = ("/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts",
                         "C:/Windows/Fonts", "~/.fonts", "~/.local/share/fonts")  # fmt: skip
 
+_FAMILIAS = ("font_family", "serif_family", "sans_serif_family", "cursive_family", "fantasy_family", "monospace_family")
+_FONTES = {
+    "sans_serif_family": (
+        ("dejavusans.ttf", "DejaVu Sans"),
+        ("liberationsans-regular.ttf", "Liberation Sans"),
+        ("notosans-regular.ttf", "Noto Sans"),
+        ("arial.ttf", "Arial"),
+        ("vera.ttf", "Bitstream Vera Sans"),
+    ),
+    "serif_family": (
+        ("dejavuserif.ttf", "DejaVu Serif"),
+        ("liberationserif-regular.ttf", "Liberation Serif"),
+        ("notoserif-regular.ttf", "Noto Serif"),
+        ("times.ttf", "Times New Roman"),
+    ),
+    "monospace_family": (
+        ("dejavusansmono.ttf", "DejaVu Sans Mono"),
+        ("liberationmono-regular.ttf", "Liberation Mono"),
+        ("cour.ttf", "Courier New"),
+    ),
+}
+
+
+def _fontes_do_sistema(diretorios):
+    """O padrão do resvg pode faltar até em sistema com fontes (a imagem oficial só tem DejaVu).
+    Escolhe uma família instalada, em ordem fixa, inclusive para os nomes genéricos do CSS."""
+    arquivos = {
+        nome.lower()
+        for d in diretorios
+        for _, _, nomes in os.walk(os.path.expanduser(d))
+        for nome in nomes
+        if nome.lower().endswith((".ttf", ".otf", ".ttc"))
+    }
+    if not arquivos:
+        return None
+    opcoes = {}
+    for tipo, fontes in _FONTES.items():
+        for arquivo, familia in fontes:
+            if arquivo in arquivos:
+                opcoes[tipo] = familia
+                break
+    if not opcoes:
+        return {}  # fontes de outras famílias: deixa o resvg decidir
+    return dict.fromkeys(_FAMILIAS, next(iter(opcoes.values()))) | opcoes
+
 
 def opcoes_de_fonte(diretorios=_DIRETORIOS_DE_FONTE, pasta=None) -> dict:
     """Sem fonte nenhuma no sistema (container mínimo, Alpine), o resvg não desenha texto: o rótulo do diagrama some
@@ -30,11 +75,9 @@ def opcoes_de_fonte(diretorios=_DIRETORIOS_DE_FONTE, pasta=None) -> dict:
     tempo). Qualquer falha aqui devolve {}: o desenho sai como sairia sem a reserva, nunca pior."""
 
     try:
-        for d in diretorios:
-            for _, _, arquivos in os.walk(os.path.expanduser(d)):
-                if any(a.lower().endswith((".ttf", ".otf", ".ttc")) for a in arquivos):
-                    return {}
-        import base64
+        sistema = _fontes_do_sistema(diretorios)
+        if sistema is not None:
+            return sistema
         import inspect
         import re
         import tempfile
@@ -49,15 +92,7 @@ def opcoes_de_fonte(diretorios=_DIRETORIOS_DE_FONTE, pasta=None) -> dict:
             f.write(base64.b64decode(embutida.group(1)))
     except Exception:  # noqa: BLE001 — sem a reserva, o desenho sai sem texto, como antes
         return {}
-    familias = (
-        "font_family",
-        "serif_family",
-        "sans_serif_family",
-        "cursive_family",
-        "fantasy_family",
-        "monospace_family",
-    )
-    return {"font_files": [caminho], **dict.fromkeys(familias, "Aileron")}
+    return {"font_files": [caminho], **dict.fromkeys(_FAMILIAS, "Aileron")}
 
 
 def _png(tipo, conteudo, lado, fontes=None):

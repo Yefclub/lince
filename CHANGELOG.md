@@ -989,7 +989,7 @@ pouco mais de 100 MB.
 
 #### O que entra no texto
 
-Cada aba entra como tabela, igual às planilhas menores. Os limites são os mesmos que o Orbital já usava:
+Assim como nas planilhas menores, cada aba vira uma tabela. A leitura em fluxo segue os limites abaixo.
 
 - até 5.000 linhas de dados por aba;
 - até 200 mil células por aba e 500 mil no documento;

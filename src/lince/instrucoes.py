@@ -3,7 +3,7 @@
 from importlib.resources import files
 
 PROMPT_PADRAO = files("lince").joinpath("prompts/leitura.md").read_text(encoding="utf-8")
-VERSAO_PROMPT = "leitura-v13"
+VERSAO_PROMPT = "leitura-v14"
 
 MODOS = {
     "pagina": "Página inteira de documento: transcreva tudo, na ordem de leitura.",
@@ -35,7 +35,15 @@ TITULO = (
 )
 
 
-def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = None) -> str:
+def instrucao(
+    t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = None, *, localizacao: bool = False
+) -> str:
+    # No Office e no HTML, a âncora localiza a figura no documento. Só no PDF ela é texto extraído do recorte.
+    if localizacao:
+        prompt += (
+            "\n\nDescreva apenas o que está visível em cada imagem. Quando houver formas sem texto,"
+            " descreva as formas e as cores em uma frase."
+        )
     if t["modo"] == "lote":
         out = prompt + (
             f"\n\nEsta imagem reúne {len(t['itens'])} recortes do MESMO documento, cada um com um número"
@@ -48,7 +56,7 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
                 out += "\n\n" + TITULO.format(f" {it['n']}") + f"\n<<<\n{it['titulo']}\n>>>"
             if it.get("notas"):
                 out += "\n\n" + NOTAS.format(f" {it['n']}") + "\n<<<\n" + "\n".join(it["notas"]) + "\n>>>"
-            if it.get("ancora"):
+            if it.get("ancora") and not localizacao:
                 out += f"\n\nTEXTO NATIVO do recorte {it['n']}:\n<<<\n{it['ancora']}\n>>>"
         return out
     out = prompt + f"\n\nTipo do recorte: {MODOS.get(t['modo'], 'Imagem dentro de um documento.')}"
@@ -74,7 +82,7 @@ def instrucao(t: dict, prompt: str = PROMPT_PADRAO, total_faixas: int | None = N
             " transcreva de novo; ele serve só para a grafia de um nome ou número que a imagem também traga. Escreva"
             " só o que a imagem tem além dele (título ou texto desenhado, rótulos, números) e descreva a imagem."
         )
-    if t.get("ancora"):
+    if t.get("ancora") and not localizacao:
         out += "\n\nTEXTO NATIVO do mesmo trecho (use para grafia e números):\n<<<\n" + t["ancora"] + "\n>>>"
     if t.get("parte") and t["parte"] != "1/1":
         n, tot = t["parte"].split("/")

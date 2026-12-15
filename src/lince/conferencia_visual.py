@@ -210,10 +210,35 @@ def _classificacao_completa(texto):
     return classes == 3
 
 
-def avisos_transcricao(texto, ancora, referencias):
+_CAMPO = re.compile(
+    r"([^\W\d_][\w /()-]{1,64})\s*:\s*(R\$|US\$)?\s*([+\-]?\d{1,15}(?:[.,]\d{1,2})?)\s*(%|kg|t|m|km|L)?",
+    re.I,
+)
+
+
+def _campos_numericos(texto):
+    """Só linhas completas com rótulo e unidade inequívocos. Números com milhar ficam fora da comparação."""
+    campos = {}
+    for linha in texto[:_TEXTO_MAX].splitlines():
+        if m := _CAMPO.fullmatch(linha.strip().replace("**", "")):
+            nome, moeda, numero, unidade = m.groups()
+            chave = (" ".join(nome.casefold().split()), moeda, unidade)
+            campos[chave] = None if chave in campos else Decimal(numero.replace(",", "."))
+    return campos
+
+
+def avisos_transcricao(texto, ancora, referencias, *, linhas=None):
     if not texto or len(texto) > _TEXTO_MAX:
         return {}
     avisos = {}
+    campos = ancora if linhas is None else linhas
+    if ":" in campos and ":" in texto and len(campos) <= _TEXTO_MAX:
+        nativos_por_campo = _campos_numericos(campos)
+        for campo, valor in _campos_numericos(texto).items():
+            original = nativos_por_campo.get(campo)
+            if original is not None and valor is not None and original != valor:
+                avisos["valor_divergente"] = "valor de campo diferente na transcrição e no texto nativo do recorte"
+                break
     for chave, achados in (potencias(texto) if referencias else {}).items():
         nativos = referencias.get(chave, [])
         if len(nativos) == 1 and (diferentes := [e for e in achados if e != nativos[0]]):

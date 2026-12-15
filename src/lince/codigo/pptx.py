@@ -14,6 +14,8 @@ import re
 
 from lxml import etree
 
+from .. import office
+from . import xlsx
 from .pacote import (
     CRESCIMENTO_MAX,
     PARAGRAFO_MAX,
@@ -56,21 +58,47 @@ def _formas(arvore_slide):
             yield el
 
 
-def _grafico(pk: Pacote, parte_chart: str) -> dict:
+def _eixos_serie(ser):
+    if ser.find("c:yVal", NS) is not None:
+        return ser.find("c:xVal", NS), ser.find("c:yVal", NS)
+    return ser.find("c:cat", NS), ser.find("c:val", NS)
+
+
+def _ler_serie(ser, eixos_data, data1904, saldo):
+    """O índice na lista é o c:pt/@idx usado por valor_grafico, mesmo com lacunas ou pontos fora de ordem."""
+    serie = {
+        "idx": office._indice(ser.find("c:idx", NS), "val"),
+        "nome": _nome_serie(ser.find("c:tx", NS)),
+        "categorias": [],
+        "valores": [],
+    }
+    cat, val = _eixos_serie(ser)
+    try:
+        cats, vals = office._pontos(cat), office._pontos(val)
+    except ValueError as erro:
+        return {**serie, "falha": str(erro)}
+    tamanho = max(cats.quantidade, vals.quantidade)
+    temporal = any(e.get("val") in eixos_data for e in ser.getparent().findall("c:axId", NS))
+    custo = tamanho * (3 if temporal else 2)
+    if custo > saldo[0]:  # nem ptCount nem idx do arquivo podem decidir sozinhos o tamanho da alocação
+        return {**serie, "falha": "teto de células dos gráficos OOXML"}
+    saldo[0] -= custo
+    categorias = [cats.valores.get(i) or None for i in range(tamanho)]
+    serie["categorias"] = [_numero(v) for v in categorias] if cat is not None and cat.tag == C + "xVal" else categorias
+    serie["valores"] = [_numero(vals.valores.get(i)) for i in range(tamanho)]
+    if temporal:
+        serie["datas"] = [xlsx.data_excel(_numero(v), data1904) for v in categorias]
+    return serie
+
+
+def _grafico(pk: Pacote, parte_chart: str, saldo) -> dict:
     ch = pk.arvore(parte_chart)
     plot = ch.find(".//c:plotArea", NS)
     tipos = [etree.QName(e).localname for e in plot if etree.QName(e).localname.endswith("Chart")]
-    series = []
-    for ser in plot.iter(C + "ser"):
-        tx = ser.find("c:tx", NS)
-        series.append(
-            {
-                "idx": int(ser.find("c:idx", NS).get("val")),
-                "nome": _nome_serie(tx),
-                "categorias": [v.text for v in ser.findall("c:cat//c:pt/c:v", NS)],
-                "valores": [_numero(v.text) for v in ser.findall("c:val//c:pt/c:v", NS)],
-            }
-        )
+    eixos_data = {e.get("val") for e in plot.findall("c:dateAx/c:axId", NS)}
+    base = ch.find("c:date1904", NS)
+    data1904 = base is not None and base.get("val", "1") in ("1", "true")
+    series = [_ler_serie(ser, eixos_data, data1904, saldo) for ser in plot.iter(C + "ser")]
     planilha = next((t for (k, t) in pk.rels(parte_chart).values() if k == "package"), None)
     titulo = " ".join(t.text or "" for t in ch.findall(".//c:title//a:t", NS)).strip() or None
     return {
@@ -91,13 +119,16 @@ def _nome_serie(tx):
 
 
 def _numero(texto):
+    if not texto:
+        return None
     try:
-        return float(texto)
+        numero = float(texto)
+        return numero if math.isfinite(numero) else texto
     except (TypeError, ValueError):
         return texto
 
 
-def _forma(pk, parte, arvore, sp, srels, base) -> dict:
+def _forma(pk, parte, arvore, sp, srels, base, saldo_graficos) -> dict:
     nv = sp.find(".//p:cNvPr", NS)
     fid = f"{base}/sp:{nv.get('id')}"
     f = {"id": fid, "nome": nv.get("name"), "tipo": etree.QName(sp).localname}
@@ -133,7 +164,7 @@ def _forma(pk, parte, arvore, sp, srels, base) -> dict:
         rid = gd.find("c:chart", NS).get(R_ID)
         if rid in srels and not srels[rid][0].startswith("externo"):
             f["tipo"] = "grafico"
-            f["grafico"] = _grafico(pk, srels[rid][1])
+            f["grafico"] = _grafico(pk, srels[rid][1], saldo_graficos)
             for s in f["grafico"]["series"]:
                 s["id"] = f"{fid}/ser:{s['idx']}"
     elif gd is not None and gd.find("a:tbl", NS) is not None:
@@ -160,6 +191,7 @@ def extrair(dados: bytes) -> dict:
     pres = pk.arvore("ppt/presentation.xml")
     prels = pk.rels("ppt/presentation.xml")
     slides = []
+    saldo_graficos = [office._CELULAS_GRAFICOS_MAX]
     for ordem, sid in enumerate(pres.findall("p:sldIdLst/p:sldId", NS), 1):
         parte = prels[sid.get(R_ID)][1]
         sl = pk.arvore(parte)
@@ -181,7 +213,7 @@ def extrair(dados: bytes) -> dict:
                 "layout_nome": layout and pk.arvore(layout).find("p:cSld", NS).get("name"),
                 "animado": sl.find("p:timing", NS) is not None,
                 "notas": texto_notas,
-                "formas": [_forma(pk, parte, sl, sp, srels, base) for sp in _formas(sl)],
+                "formas": [_forma(pk, parte, sl, sp, srels, base, saldo_graficos) for sp in _formas(sl)],
             }
         )
     externos = []
@@ -209,7 +241,7 @@ def _corpo_notas(arvore_notas):
 
 
 # ------------------------------------------------------------------ edição
-_ALVO = re.compile(r"(sld:\d{1,10})(?:/sp:(\d{1,10})(?:/(?:(p|ser):(\d{1,6})|(c):(\d{1,4},\d{1,4})))?)?")
+_ALVO = re.compile(r"(sld:\d{1,10})(?:/sp:(\d{1,10})(?:/(?:(p|ser):(\d{1,10})|(c):(\d{1,4},\d{1,4})))?)?")
 
 
 def _casar_alvo(alvo):
@@ -541,11 +573,13 @@ def _op_valor_grafico(ed: _Editor, op, rel):
     """Muda um ponto da série no gráfico (cache que o PowerPoint mostra) e na planilha embutida (fonte ao editar)."""
     try:
         valor = float(op["valor"])
-        ponto = int(op.get("ponto", -1))
-    except (KeyError, TypeError, ValueError):
+        ponto = int(op["ponto"])
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise OperacaoInvalida("operacao-invalida", "valor e ponto precisam ser números", alvo=op.get("alvo")) from None
-    if not math.isfinite(valor) or isinstance(op.get("ponto"), bool):
+    if not math.isfinite(valor) or isinstance(op["valor"], bool):
         raise OperacaoInvalida("operacao-invalida", "valor precisa ser um número finito", alvo=op.get("alvo"))
+    if isinstance(op["ponto"], bool) or (isinstance(op["ponto"], float) and op["ponto"] != ponto) or ponto < 0:
+        raise OperacaoInvalida("operacao-invalida", "ponto precisa ser um inteiro não negativo", alvo=op.get("alvo"))
     parte, sp, tipo, n = ed.forma(op.get("alvo"))
     if tipo not in (None, "ser"):
         raise OperacaoInvalida("alvo-invalido", "valor_grafico aceita a forma ou a série (…/ser:<n>)", alvo=op["alvo"])
@@ -556,14 +590,19 @@ def _op_valor_grafico(ed: _Editor, op, rel):
         raise OperacaoInvalida("operacao-invalida", f"{op['alvo']} não é gráfico editável", alvo=op["alvo"])
     parte_ch = rels[rid][1]
     ch = ed.pk.arvore(parte_ch)
-    idx = str(n if tipo == "ser" else op.get("serie"))
-    ser = next(
-        (s for s in ch.iter(C + "ser") if s.find("c:idx", NS) is not None and s.find("c:idx", NS).get("val") == idx),
-        None,
-    )
-    if ser is None:
+    idx = str(int(n) if tipo == "ser" else op.get("serie"))
+    series = [
+        s for s in ch.iter(C + "ser") if (i := s.find("c:idx", NS)) is not None and str(office._indice(i, "val")) == idx
+    ]
+    if not series:
         raise OperacaoInvalida("alvo-inexistente", f"série {idx} não existe", alvo=op["alvo"])
-    pt = ser.find(f"c:val//c:pt[@idx='{ponto}']/c:v", NS)
+    if len(series) > 1:
+        raise OperacaoInvalida("alvo-ambiguo", f"mais de uma série com índice {idx}", alvo=op["alvo"])
+    _, eixo = _eixos_serie(series[0])
+    pontos = [] if eixo is None else [p for p in eixo.iter(C + "pt") if office._indice(p, "idx") == ponto]
+    if len(pontos) > 1:
+        raise OperacaoInvalida("alvo-ambiguo", f"mais de um ponto com índice {ponto}", alvo=op["alvo"])
+    pt = pontos[0].find("c:v", NS) if pontos else None
     if pt is None:
         raise OperacaoInvalida("alvo-inexistente", f"ponto {ponto} não existe na série {idx}", alvo=op["alvo"])
     antes = _numero(pt.text)
@@ -572,7 +611,7 @@ def _op_valor_grafico(ed: _Editor, op, rel):
     partes = ["/" + parte_ch]
     planilha = next((t for (k, t) in ed.pk.rels(parte_ch).values() if k == "package"), None)
     celula = None
-    ref = ser.findtext("c:val//c:f", namespaces=NS)
+    ref = eixo.findtext(".//c:f", namespaces=NS)
     if planilha and ref and planilha in ed.pk.partes:
         celula = _celula_embutida(ed.pk, planilha, ref, ponto, valor, ed.avisos)
         if celula:
@@ -584,15 +623,21 @@ def _op_valor_grafico(ed: _Editor, op, rel):
 
 def _celula_embutida(pk: Pacote, planilha: str, ref: str, deslocamento: int, valor: float, avisos) -> str | None:
     """Atualiza a célula na planilha embutida no gráfico (zip dentro do zip), editando só o XML da aba."""
-    aba, faixa = ref.replace("$", "").rsplit("!", 1)
+    aba, _, faixa = ref.rpartition("!")
     aba = aba[1:-1].replace("''", "'") if aba.startswith("'") and aba.endswith("'") else aba
-    m = re.fullmatch(r"([A-Z]+)(\d+)", faixa.split(":")[0])
-    if not m:
+    inicio, separador, fim = faixa.upper().partition(":")
+    try:
+        c1, l1 = xlsx._ref(inicio)
+        c2, l2 = xlsx._ref(fim) if separador else (c1, l1)
+    except ValueError:
         return None
-    col, lin = m.groups()
-    fim = re.fullmatch(r"([A-Z]+)(\d+)", faixa.split(":")[-1])
-    vertical = fim is None or fim.group(1) == col
-    celula = f"{col}{int(lin) + deslocamento}" if vertical else f"{_coluna(col, deslocamento)}{lin}"
+    # Série em uma única linha ou coluna. Um cache maior que a referência não autoriza tocar a célula vizinha.
+    if c1 == c2 and l1 + deslocamento <= l2:
+        celula = f"{xlsx._letras(c1)}{l1 + deslocamento}"
+    elif l1 == l2 and c1 + deslocamento <= c2:
+        celula = f"{xlsx._letras(c1 + deslocamento)}{l1}"
+    else:
+        return None
     interno = Pacote(pk.partes[planilha])
     wb = interno.arvore("xl/workbook.xml")
     folha = next((s for s in wb.findall("s:sheets/s:sheet", NS) if s.get("name") == aba), None)
@@ -613,18 +658,6 @@ def _celula_embutida(pk: Pacote, planilha: str, ref: str, deslocamento: int, val
     pk.partes[planilha] = interno.salvar()
     pk.tocar(planilha)
     return f"{aba}!{celula}"
-
-
-def _coluna(col: str, deslocamento: int) -> str:
-    n = 0
-    for ch in col:
-        n = n * 26 + ord(ch) - 64
-    n += deslocamento
-    out = ""
-    while n:
-        n, r = divmod(n - 1, 26)
-        out = chr(65 + r) + out
-    return out
 
 
 OPERACOES = {
