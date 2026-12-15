@@ -668,7 +668,7 @@ wheels = [
 
 [[package]]
 name = "lince"
-version = "0.9.1.dev20261204121528"
+version = "0.9.1.dev20261215230829"
 source = { editable = "." }
 dependencies = [
     { name = "cssselect" },
